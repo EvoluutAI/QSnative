@@ -1,0 +1,5 @@
+# Serve uploads as static, but never execute PHP/CGI
+<FilesMatch "\.(php|phtml|pl|py|cgi|sh)$">
+  Require all denied
+</FilesMatch>
+Options -ExecCGI

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive icon foreground: stylized "G" inside a 108dp viewport with 18dp safe-zone padding -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft inner glow circle -->
+    <path
+        android:pathData="M54,18 m-30,0 a30,30 0 1,0 60,0 a30,30 0 1,0 -60,0"
+        android:fillColor="#1A2563EB"/>
+
+    <!-- Letter G - heavy weight -->
+    <group>
+        <path
+            android:pathData="
+                M54,30
+                C40.7,30 30,40.7 30,54
+                C30,67.3 40.7,78 54,78
+                C61.5,78 68.2,74.6 72.6,69.2
+                L72.6,55.5
+                L57,55.5
+                L57,62.5
+                L65.6,62.5
+                L65.6,66.4
+                C62.6,69.4 58.6,71 54,71
+                C44.6,71 37,63.4 37,54
+                C37,44.6 44.6,37 54,37
+                C58.5,37 62.6,38.7 65.7,41.7
+                L70.6,36.7
+                C66.2,32.5 60.4,30 54,30 Z"
+            android:fillColor="#FFFFFF"/>
+    </group>
+</vector>

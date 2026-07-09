@@ -1,0 +1,6 @@
+# Block direct access to bootstrap
+<FilesMatch "^_">
+    Require all denied
+</FilesMatch>
+
+DirectoryIndex login.php index.php

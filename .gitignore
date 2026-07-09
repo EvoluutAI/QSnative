@@ -1,0 +1,22 @@
+# ---- OS / editor ----
+.DS_Store
+*.iml
+
+# ---- Legacy QuickServe app: NOT part of this repo (contains live secrets) ----
+/bar/
+/barapp/
+/css/
+/tools/
+
+# ---- Logs ----
+*.log
+error_log
+
+# ---- Android build artifacts ----
+/android_os/.gradle/
+/android_os/.idea/
+/android_os/.kotlin/
+/android_os/build/
+/android_os/captures/
+/android_os/local.properties
+**/build/

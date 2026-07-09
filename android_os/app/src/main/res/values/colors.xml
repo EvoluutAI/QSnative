@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand: matches the admin web (deep navy + confident blue + cyan accent) -->
+    <color name="brand_ink">#0B1F3A</color>
+    <color name="brand_primary">#1D4ED8</color>
+    <color name="brand_primary_2">#2563EB</color>
+    <color name="brand_accent">#0891B2</color>
+    <color name="brand_paper">#EEF2F7</color>
+
+    <color name="ic_launcher_background">#1D4ED8</color>
+</resources>

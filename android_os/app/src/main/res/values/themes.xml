@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Splash theme: shown by the OS instantly when the launcher is tapped.
+         The app then calls installSplashScreen() and replaces it with our composable splash. -->
+    <style name="Theme.GetQuick.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/brand_primary</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.GetQuick</item>
+    </style>
+
+    <!-- Post-splash theme used by the rest of the app. -->
+    <style name="Theme.GetQuick" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/brand_paper</item>
+        <item name="android:statusBarColor">@color/brand_primary</item>
+        <item name="android:navigationBarColor">@color/brand_paper</item>
+    </style>
+</resources>

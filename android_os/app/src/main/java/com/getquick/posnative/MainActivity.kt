@@ -1,0 +1,55 @@
+package com.getquick.posnative
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import com.getquick.posnative.ui.nav.AppNav
+import com.getquick.posnative.ui.theme.GetQuickTheme
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // System splash — appears the moment the icon is tapped, before our process is ready.
+        // We let it dismiss as soon as Compose paints its first frame.
+        val splash = installSplashScreen()
+
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        setContent {
+            GetQuickTheme {
+                val focusManager = LocalFocusManager.current
+                // Surface paints the full screen (incl. behind the system bars) so those
+                // strips have a solid background; the inner Box insets the app content
+                // below the status bar and above the navigation bar.
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            // Tap on empty space clears focus, which hides the keyboard.
+                            // Taps consumed by inputs/buttons never reach here.
+                            .pointerInput(Unit) {
+                                detectTapGestures(onTap = { focusManager.clearFocus() })
+                            }
+                    ) {
+                        AppNav()
+                    }
+                }
+            }
+        }
+    }
+}

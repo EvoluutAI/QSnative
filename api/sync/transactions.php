@@ -19,7 +19,6 @@ if ($method === 'GET') {
         SELECT id, device_id, user_id, status, payment_type,
                subtotal_cents, discount_cents, tax_cents, tip_cents, total_cents,
                cash_received_cents, cash_change_cents,
-               stripe_payment_intent, card_brand, card_last4,
                receipt_email, receipt_phone, notes,
                client_created_at, synced_at
         FROM transactions $where
@@ -63,10 +62,9 @@ foreach ($txs as $tx) {
                 id, device_id, user_id, customer_id, status, payment_type,
                 subtotal_cents, discount_cents, tax_cents, tip_cents, total_cents,
                 cash_received_cents, cash_change_cents,
-                stripe_payment_intent, stripe_charge_id, card_brand, card_last4,
                 receipt_email, receipt_phone, notes,
                 client_created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE id = id  -- no-op; row already exists
         ");
         $stmt->execute([
@@ -83,10 +81,6 @@ foreach ($txs as $tx) {
             (int)   ($tx['total_cents']     ?? 0),
             isset($tx['cash_received_cents']) ? (int)$tx['cash_received_cents'] : null,
             isset($tx['cash_change_cents'])   ? (int)$tx['cash_change_cents']   : null,
-            $tx['stripe_payment_intent'] ?? null,
-            $tx['stripe_charge_id']      ?? null,
-            $tx['card_brand']            ?? null,
-            $tx['card_last4']            ?? null,
             $tx['receipt_email']         ?? null,
             $tx['receipt_phone']         ?? null,
             $tx['notes']                 ?? null,

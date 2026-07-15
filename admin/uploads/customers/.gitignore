@@ -1,0 +1,4 @@
+# Customer face photos are personal data — keep them out of the repo.
+# (Item images in ../items/ are sample content and are tracked on purpose.)
+*
+!.gitignore

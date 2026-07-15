@@ -1715,3 +1715,59 @@ body.modal-open {
   .specrow__k { border-right: none; border-bottom: 1px solid var(--rule); }
   .uploader { grid-template-columns: 1fr; }
 }
+
+/* ============================================================
+   Edit safeguards: dirty-field highlight + confirm dialog
+   ============================================================ */
+
+/* A field whose value was changed but not yet saved. Distinct from the
+   :focus ring (blue) — amber to read as "unsaved". */
+input.is-dirty,
+select.is-dirty,
+textarea.is-dirty {
+  border-color: var(--warn) !important;
+  background: #fffbeb;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.18);
+}
+
+/* Reusable Confirm / Cancel dialog (window.adminConfirm). */
+.cdlg {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+}
+.cdlg[hidden] { display: none; }
+.cdlg__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(11, 31, 58, 0.45);
+  opacity: 0;
+  transition: opacity 0.18s var(--ease-out);
+}
+.cdlg__panel {
+  position: relative;
+  background: var(--paper);
+  border-radius: 16px;
+  padding: 24px;
+  width: min(420px, calc(100vw - 40px));
+  box-shadow: var(--shadow-3);
+  transform: translateY(10px) scale(0.98);
+  opacity: 0;
+  transition: transform 0.18s var(--ease-out), opacity 0.18s var(--ease-out);
+}
+.cdlg.show .cdlg__backdrop { opacity: 1; }
+.cdlg.show .cdlg__panel { transform: none; opacity: 1; }
+.cdlg__msg {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.5;
+  margin-bottom: 22px;
+}
+.cdlg__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}

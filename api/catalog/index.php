@@ -30,6 +30,10 @@ $mg  = db()->query("SELECT id, name, required, min_select, max_select, updated_a
 $mo  = db()->query("SELECT id, group_id, name, price_delta_cents, sort_order, active, updated_at FROM modifier_options")->fetchAll();
 $img = db()->query("SELECT item_id, group_id, sort_order FROM item_modifier_groups")->fetchAll();
 
+// Loyalty catalogs: activities (earn) + rewards (redeem).
+$activities = db()->query("SELECT id, name, points_value, active, sort_order, updated_at FROM activities ORDER BY sort_order, name")->fetchAll();
+$rewards    = db()->query("SELECT id, name, points_cost, active, sort_order, updated_at FROM rewards ORDER BY sort_order, name")->fetchAll();
+
 $settings = db()->query("SELECT k, v FROM settings")->fetchAll();
 $flatSettings = [];
 foreach ($settings as $s) $flatSettings[$s['k']] = $s['v'];
@@ -43,4 +47,6 @@ json_out([
     'modifier_groups'  => $mg,
     'modifier_options' => $mo,
     'item_modifier_groups' => $img,
+    'activities'       => $activities,
+    'rewards'          => $rewards,
 ]);

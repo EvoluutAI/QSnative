@@ -126,17 +126,21 @@ CREATE TABLE IF NOT EXISTS item_modifier_groups (
   CONSTRAINT fk_img_group FOREIGN KEY (group_id) REFERENCES modifier_groups(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------- Customers (optional, for receipts/loyalty later) ----------
+-- ---------- Customers (profiles; linked to stored-value cards by keyfob) ----------
 CREATE TABLE IF NOT EXISTS customers (
   id              INT UNSIGNED    NOT NULL AUTO_INCREMENT,
   name            VARCHAR(120)    NULL,
   email           VARCHAR(160)    NULL,
   phone           VARCHAR(40)     NULL,
+  photo_url       VARCHAR(255)    NULL,                  -- relative: uploads/customers/<file>
+  active          TINYINT(1)      NOT NULL DEFAULT 1,
+  contactable     TINYINT(1)      NOT NULL DEFAULT 1,    -- opted in to event updates / broadcasts
   created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_customers_email (email),
-  KEY ix_customers_phone (phone)
+  KEY ix_customers_phone (phone),
+  KEY ix_customers_active (active)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------- Transactions (sales) ----------
@@ -146,7 +150,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   user_id             INT UNSIGNED    NOT NULL,
   customer_id         INT UNSIGNED    NULL,
   status              ENUM('paid','voided','refunded','partial_refund') NOT NULL DEFAULT 'paid',
-  payment_type        ENUM('card','cash','split','other','rfid') NOT NULL,
+  payment_type        ENUM('cash','split','other','rfid') NOT NULL,
   subtotal_cents      INT UNSIGNED    NOT NULL,
   discount_cents      INT UNSIGNED    NOT NULL DEFAULT 0,
   tax_cents           INT UNSIGNED    NOT NULL DEFAULT 0,
@@ -154,10 +158,6 @@ CREATE TABLE IF NOT EXISTS transactions (
   total_cents         INT UNSIGNED    NOT NULL,
   cash_received_cents INT UNSIGNED    NULL,
   cash_change_cents   INT UNSIGNED    NULL,
-  stripe_payment_intent VARCHAR(80)   NULL,
-  stripe_charge_id    VARCHAR(80)     NULL,
-  card_brand          VARCHAR(20)     NULL,
-  card_last4          CHAR(4)         NULL,
   receipt_email       VARCHAR(160)    NULL,
   receipt_phone       VARCHAR(40)     NULL,
   notes               VARCHAR(255)    NULL,
@@ -168,7 +168,6 @@ CREATE TABLE IF NOT EXISTS transactions (
   KEY ix_tx_user        (user_id),
   KEY ix_tx_status      (status),
   KEY ix_tx_client_date (client_created_at),
-  KEY ix_tx_stripe_pi   (stripe_payment_intent),
   CONSTRAINT fk_tx_device   FOREIGN KEY (device_id)   REFERENCES devices(id),
   CONSTRAINT fk_tx_user     FOREIGN KEY (user_id)     REFERENCES users(id),
   CONSTRAINT fk_tx_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL
@@ -200,7 +199,6 @@ CREATE TABLE IF NOT EXISTS refunds (
   user_id         INT UNSIGNED    NOT NULL,                 -- who authorized
   amount_cents    INT UNSIGNED    NOT NULL,
   reason          VARCHAR(160)    NULL,
-  stripe_refund_id VARCHAR(80)    NULL,
   client_created_at DATETIME      NOT NULL,
   synced_at       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),

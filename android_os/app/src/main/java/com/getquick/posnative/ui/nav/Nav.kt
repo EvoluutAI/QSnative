@@ -1,12 +1,17 @@
 package com.getquick.posnative.ui.nav
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.getquick.posnative.ui.checkout.CheckoutScreen
+import com.getquick.posnative.ui.enroll.EnrollScreen
 import com.getquick.posnative.ui.history.HistoryScreen
 import com.getquick.posnative.ui.login.LoginScreen
 import com.getquick.posnative.ui.pos.PosScreen
@@ -24,6 +29,9 @@ object Routes {
     const val HISTORY  = "history"
     const val TICKETS  = "tickets"
     const val TOPUP    = "topup"
+    const val ENROLL   = "enroll/{keyfob}"
+
+    fun enroll(keyfob: String) = "enroll/$keyfob"
 }
 
 @Composable
@@ -53,6 +61,12 @@ fun AppNav() {
         }
 
         composable(Routes.POS) { entry ->
+            // Set by the enroll screen when a band is registered from the park flow,
+            // so POS parks the ticket for the freshly-enrolled customer.
+            val enrolledKeyfob by entry.savedStateHandle
+                .getStateFlow<String?>(KEY_ENROLLED, null)
+                .collectAsStateWithLifecycle()
+
             PosScreen(
                 onCheckout     = { if (entry.resumed) nav.navigate(Routes.CHECKOUT) },
                 onOpenSettings = { if (entry.resumed) nav.navigate(Routes.SETTINGS) },
@@ -62,6 +76,9 @@ fun AppNav() {
                 onSignedOut    = {
                     nav.navigate(Routes.LOGIN) { popUpTo(Routes.POS) { inclusive = true } }
                 },
+                onEnroll       = { keyfob -> if (entry.resumed) nav.navigate(Routes.enroll(keyfob)) },
+                enrolledKeyfob = enrolledKeyfob,
+                onEnrolledHandled = { entry.savedStateHandle[KEY_ENROLLED] = null },
             )
         }
 
@@ -92,10 +109,37 @@ fun AppNav() {
         }
 
         composable(Routes.TOPUP) { entry ->
-            TopUpScreen(onBack = { if (entry.resumed) nav.popBackStack() })
+            // Set by the enroll screen on its way out, so top-up reloads the freshly-bound wristband.
+            val enrolledKeyfob by entry.savedStateHandle
+                .getStateFlow<String?>(KEY_ENROLLED, null)
+                .collectAsStateWithLifecycle()
+
+            TopUpScreen(
+                onBack = { if (entry.resumed) nav.popBackStack() },
+                onEnroll = { keyfob -> if (entry.resumed) nav.navigate(Routes.enroll(keyfob)) },
+                enrolledKeyfob = enrolledKeyfob,
+                onEnrolledHandled = { entry.savedStateHandle[KEY_ENROLLED] = null },
+            )
+        }
+
+        composable(
+            Routes.ENROLL,
+            arguments = listOf(navArgument("keyfob") { type = NavType.StringType }),
+        ) { entry ->
+            val keyfob = entry.arguments?.getString("keyfob").orEmpty()
+            EnrollScreen(
+                keyfob = keyfob,
+                onBack = { if (entry.resumed) nav.popBackStack() },
+                onEnrolled = {
+                    nav.previousBackStackEntry?.savedStateHandle?.set(KEY_ENROLLED, keyfob)
+                    nav.popBackStack()
+                },
+            )
         }
     }
 }
+
+private const val KEY_ENROLLED = "enrolled_keyfob"
 
 /**
  * True only while this destination is the current, fully-resumed one. Guarding nav

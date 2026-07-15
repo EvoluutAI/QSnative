@@ -40,7 +40,7 @@ class ServiceLocator(ctx: Context) {
     val catalogRepo: CatalogRepo by lazy { CatalogRepo(db.catalogDao(), apiClient, session) }
     val saleRepo:    SaleRepo    by lazy { SaleRepo(db.saleDao(), apiClient, session) }
     val ticketRepo:  TicketRepo  by lazy { TicketRepo(db.ticketDao(), session) }
-    val accountRepo: AccountRepo by lazy { AccountRepo(apiClient) }
+    val accountRepo: AccountRepo by lazy { AccountRepo(apiClient, session) }
     val authRepo:    AuthRepo    by lazy { AuthRepo(apiClient, session, saleRepo) }
 }
 

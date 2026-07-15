@@ -6,6 +6,9 @@ mb_internal_encoding('UTF-8');
 date_default_timezone_set('UTC');
 
 $CFG = require __DIR__ . '/_config.php';
+require_once __DIR__ . '/_uploads.php';
+require_once __DIR__ . '/_customers.php';
+require_once __DIR__ . '/_settings.php';
 
 // ---------- CORS (dev) ----------
 header('Access-Control-Allow-Origin: ' . $CFG['cors_allow_origin']);

@@ -18,7 +18,7 @@ import java.math.BigInteger
 
 /**
  * Convert a raw NFC tag id into the decimal "keyfob" id string the backend
- * already knows. This mirrors the legacy timelog SDK byte-for-byte so a card
+ * already knows. This mirrors the legacy timelog SDK byte-for-byte so a wristband
  * that was enrolled there resolves to the same id here:
  *
  *   tag bytes -> uppercase hex -> reverse to little-endian

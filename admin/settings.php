@@ -4,9 +4,27 @@ require_admin();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     require_csrf();
+
+    // Top-up amounts get a dedicated dollars editor; validate + store via the shared helper.
+    if (isset($_POST['topup_denoms'])) {
+        $cents = [];
+        foreach (explode(',', (string)$_POST['topup_denoms']) as $d) {
+            $d = trim($d);
+            if ($d === '') continue;
+            $cents[] = (int)round((float)str_replace([',', '$'], '', $d) * 100);
+        }
+        try {
+            set_topup_denominations($cents);
+        } catch (InvalidArgumentException $e) {
+            flash($e->getMessage());
+            header('Location: settings.php'); exit;
+        }
+    }
+
     $upd = db()->prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)");
     foreach ($_POST as $k => $v) {
-        if ($k === 'csrf') continue;
+        if ($k === 'csrf' || $k === 'topup_denoms') continue;
+        if ($k === TOPUP_DENOMS_KEY) continue;          // owned by the dedicated editor above
         if (!preg_match('/^[a-z0-9_]+$/', $k)) continue;
         $upd->execute([$k, (string)$v]);
     }
@@ -14,7 +32,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Location: settings.php'); exit;
 }
 
-$rows = db()->query("SELECT k, v FROM settings ORDER BY k")->fetchAll();
+// The denomination key is rendered by its own editor, not the generic list.
+$rows = array_filter(
+    db()->query("SELECT k, v FROM settings ORDER BY k")->fetchAll(),
+    fn($r) => $r['k'] !== TOPUP_DENOMS_KEY
+);
+$denomDollars = implode(', ', array_map(fn($c) => rtrim(rtrim(number_format($c / 100, 2), '0'), '.'), topup_denominations()));
 
 $labels = [
   'business_name'  => 'Business Name',
@@ -22,6 +45,8 @@ $labels = [
   'receipt_header' => 'Receipt Header',
   'receipt_footer' => 'Receipt Footer',
   'manager_pin_required_above_discount_cents' => 'Manager PIN Required Above (¢)',
+  'cents_per_point' => 'Point value (¢ per point)',
+  'tab_limit_cents' => 'Tab limit (¢)',
 ];
 
 layout_head('Settings');
@@ -36,6 +61,21 @@ layout_head('Settings');
 
 <form method="post" class="reveal reveal--1">
   <input type="hidden" name="csrf" value="<?= h(csrf_token()) ?>">
+
+  <div class="section" style="margin-bottom:20px">
+    <div class="section__head">
+      <h2 class="section__title">Top-up amounts</h2>
+      <span class="section__no">Fixed choices staff tap when adding credit</span>
+    </div>
+    <div class="section__body">
+      <label class="lbl" for="topup_denoms" style="margin:0 0 6px">Amounts in dollars, comma-separated</label>
+      <input type="text" id="topup_denoms" name="topup_denoms" value="<?= h($denomDollars) ?>"
+             placeholder="5, 10, 25, 50, 100" style="max-width:420px">
+      <p class="muted" style="font-size:12px;margin:8px 0 0">
+        1–8 amounts, each between $1 and $10,000. These are the only top-up values the POS app will accept.
+      </p>
+    </div>
+  </div>
 
   <div class="specsheet">
     <?php foreach ($rows as $r): ?>

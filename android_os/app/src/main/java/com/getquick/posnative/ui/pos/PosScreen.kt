@@ -44,6 +44,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,8 +55,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -65,6 +68,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +78,9 @@ import coil.compose.AsyncImage
 import coil.decode.SvgDecoder
 import coil.request.ImageRequest
 import com.getquick.posnative.db.ItemEntity
+import com.getquick.posnative.nfc.NfcReaderEffect
+import com.getquick.posnative.nfc.NfcState
+import com.getquick.posnative.nfc.nfcState
 import com.getquick.posnative.sl
 import com.getquick.posnative.ui.theme.Bad
 import com.getquick.posnative.ui.theme.Ink
@@ -98,6 +105,9 @@ fun PosScreen(
     onOpenTickets: () -> Unit,
     onOpenTopUp: () -> Unit,
     onSignedOut: () -> Unit,
+    onEnroll: (String) -> Unit = {},
+    enrolledKeyfob: String? = null,
+    onEnrolledHandled: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val vm: PosVm = viewModel(factory = PosVm.Factory(ctx, ctx.sl))
@@ -105,8 +115,19 @@ fun PosScreen(
     val scope = rememberCoroutineScope()
 
     var showCart by remember { mutableStateOf(false) }
-    var showPark by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    // Just enrolled a band from the park flow → park the ticket for that customer.
+    LaunchedEffect(enrolledKeyfob) {
+        enrolledKeyfob?.let { vm.parkAfterEnroll(it); onEnrolledHandled() }
+    }
+
+    // Read the customer's band only while the park dialog is waiting for a tap.
+    val nfc = nfcState(ctx)
+    NfcReaderEffect(
+        active = ui.parkState is ParkState.AwaitingTap && nfc == NfcState.READY,
+        onTag = vm::onParkKeyfob,
+    )
 
     Box(
         modifier = Modifier
@@ -226,7 +247,7 @@ fun PosScreen(
                 onDecrement = { vm.changeQty(it, -1) },
                 onRemove = vm::removeLine,
                 onClear = { vm.clearCart(); showCart = false },
-                onPark = { showCart = false; showPark = true },
+                onPark = { showCart = false; vm.startPark() },
                 onCheckout = {
                     vm.stashCartForCheckout()
                     showCart = false
@@ -236,17 +257,19 @@ fun PosScreen(
         }
     }
 
-    // ---- Park-as-ticket name dialog ----
-    if (showPark) {
+    // ---- Park-as-ticket: tap the customer's band (enroll if unregistered) ----
+    ui.parkState?.let { state ->
         ParkDialog(
-            initialName = ui.activeTicketName.orEmpty(),
-            onDismiss = { showPark = false },
-            onConfirm = { name ->
-                vm.parkAsTicket(name) {
-                    showPark = false
-                }
-            },
+            state = state,
+            onDismiss = vm::cancelPark,
+            onCreateProfile = { keyfob -> vm.cancelPark(); onEnroll(keyfob) },
         )
+    }
+
+    // Brief "parked for X" confirmation.
+    ui.parkedForName?.let { name ->
+        LaunchedEffect(name) { kotlinx.coroutines.delay(1800); vm.clearParkedConfirmation() }
+        ParkedToast(name)
     }
 }
 
@@ -338,7 +361,7 @@ private fun TopBar(
                         leadingIcon = { Icon(Icons.Outlined.Refresh, null) },
                     )
                     DropdownMenuItem(
-                        text = { Text("Top up card") },
+                        text = { Text("Top up wristband") },
                         onClick = { menuOpen = false; onTopUp() },
                         leadingIcon = { Icon(Icons.Outlined.Contactless, null) },
                     )
@@ -366,7 +389,7 @@ private fun TopBar(
                 .clickable(onClick = onTopUp),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.Contactless, contentDescription = "Top up card",
+            Icon(Icons.Outlined.Contactless, contentDescription = "Top up wristband",
                 tint = Color.White, modifier = Modifier.size(24.dp))
         }
     }
@@ -469,13 +492,10 @@ private fun Chip(label: String, active: Boolean, onClick: () -> Unit) {
 @Composable
 private fun ItemTile(item: ItemEntity, onTap: () -> Unit) {
     val ctx = LocalContext.current
-    val baseUrl = remember { com.getquick.posnative.BuildConfig.DEFAULT_BASE_URL.removeSuffix("api/") }
-    val resolvedUrl = remember(item.imageUrl) {
-        when {
-            item.imageUrl.isNullOrEmpty() -> null
-            item.imageUrl.startsWith("http") -> item.imageUrl
-            else -> baseUrl + "admin/" + item.imageUrl
-        }
+    // Resolve against the server the app is actually pointed at (DataStore), not the
+    // compile-time DEFAULT_BASE_URL — that constant goes stale the moment the LAN IP moves.
+    val resolvedUrl by produceState<String?>(null, item.imageUrl) {
+        value = ctx.sl.accountRepo.imageUrl(item.imageUrl)
     }
 
     Box(
@@ -755,47 +775,68 @@ private fun QtyStepper(qty: Int, onMinus: () -> Unit, onPlus: () -> Unit) {
 // PARK DIALOG
 // ============================================================
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ParkDialog(
-    initialName: String,
+    state: ParkState,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
+    onCreateProfile: (String) -> Unit,
 ) {
-    var name by remember { mutableStateOf(initialName) }
+    val unidentified = state as? ParkState.Unidentified
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Park as Ticket", fontWeight = FontWeight.Bold) },
+        title = {
+            Text(if (unidentified != null) "Band not registered" else "Park as Ticket",
+                fontWeight = FontWeight.Bold)
+        },
         text = {
-            Column {
-                Text(
-                    "Save this cart so you can come back to it later.",
-                    color = Mute, fontSize = 13.sp,
-                )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it.take(40) },
-                    placeholder = { Text("e.g. Table 5, Anita, Bar 1") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                )
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                when (state) {
+                    ParkState.AwaitingTap -> {
+                        Box(
+                            modifier = Modifier.size(84.dp).clip(CircleShape).background(PrimaryWash),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.Contactless, contentDescription = null, tint = Primary,
+                                modifier = Modifier.size(44.dp))
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Text("Tap the customer's band to park this ticket for them.",
+                            color = Mute, fontSize = 13.sp, textAlign = TextAlign.Center)
+                    }
+                    ParkState.Looking -> {
+                        Spacer(Modifier.height(8.dp))
+                        CircularProgressIndicator(color = Primary)
+                        Spacer(Modifier.height(16.dp))
+                        Text("Reading band…", color = Mute, fontSize = 13.sp)
+                    }
+                    is ParkState.Unidentified -> {
+                        Text(
+                            "Keyfob ${state.keyfob} has no profile. Create one to park a ticket for this customer.",
+                            color = Mute, fontSize = 13.sp, textAlign = TextAlign.Center,
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = { if (name.isNotBlank()) onConfirm(name.trim()) },
-                enabled = name.isNotBlank(),
-            ) {
-                Text("Save", fontWeight = FontWeight.Bold, color = Primary)
+            if (unidentified != null) {
+                TextButton(onClick = { onCreateProfile(unidentified.keyfob) }) {
+                    Text("Create profile", fontWeight = FontWeight.Bold, color = Primary)
+                }
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = Mute)
-            }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Mute) } },
         containerColor = PaperSurf,
     )
+}
+
+@Composable
+private fun ParkedToast(name: String) {
+    Box(Modifier.fillMaxSize().padding(bottom = 28.dp), contentAlignment = Alignment.BottomCenter) {
+        Box(
+            Modifier.clip(RoundedCornerShape(999.dp)).background(Ink).padding(horizontal = 20.dp, vertical = 12.dp),
+        ) {
+            Text("Parked ticket for $name", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
 }

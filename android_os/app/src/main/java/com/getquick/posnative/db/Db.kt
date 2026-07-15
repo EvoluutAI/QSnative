@@ -40,6 +40,26 @@ data class CategoryEntity(
     val active: Boolean = true,
 )
 
+/** Loyalty activity (earn points), mirrored from /api/catalog. */
+@Entity(tableName = "activities")
+data class ActivityEntity(
+    @PrimaryKey val id: Int,
+    val name: String,
+    @ColumnInfo(name = "points_value") val pointsValue: Int = 0,
+    @ColumnInfo(name = "sort_order") val sortOrder: Int = 0,
+    val active: Boolean = true,
+)
+
+/** Loyalty reward (redeem points), mirrored from /api/catalog. */
+@Entity(tableName = "rewards")
+data class RewardEntity(
+    @PrimaryKey val id: Int,
+    val name: String,
+    @ColumnInfo(name = "points_cost") val pointsCost: Int = 0,
+    @ColumnInfo(name = "sort_order") val sortOrder: Int = 0,
+    val active: Boolean = true,
+)
+
 /** Closed sale (queued for sync to backend). */
 @Entity(tableName = "sales")
 data class SaleEntity(
@@ -74,11 +94,12 @@ data class SaleLineEntity(
     @ColumnInfo(name = "line_total_cents") val lineTotalCents: Int,
 )
 
-/** Open / parked ticket — a held cart. Closing converts it to a Sale. */
+/** Open / parked ticket — a held cart tied to a customer's band. Closing converts it to a Sale. */
 @Entity(tableName = "tickets")
 data class TicketEntity(
     @PrimaryKey val id: String,                              // UUID
-    val name: String,                                         // "Table 5", "Anita", etc.
+    val name: String,                                         // customer's name (from their profile)
+    val keyfob: String? = null,                              // band the ticket is parked against
     @ColumnInfo(name = "user_id") val userId: Int,
     val status: String = "open",                              // open | closed | voided
     @ColumnInfo(name = "subtotal_cents") val subtotalCents: Int,
@@ -133,6 +154,24 @@ interface CatalogDao {
     @Query("DELETE FROM categories WHERE id NOT IN (:keepIds)")
     suspend fun deleteCategoriesExcept(keepIds: List<Int>)
 
+    @Query("SELECT * FROM activities WHERE active = 1 ORDER BY sort_order, name")
+    fun observeActivities(): Flow<List<ActivityEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertActivities(rows: List<ActivityEntity>)
+
+    @Query("DELETE FROM activities WHERE id NOT IN (:keepIds)")
+    suspend fun deleteActivitiesExcept(keepIds: List<Int>)
+
+    @Query("SELECT * FROM rewards WHERE active = 1 ORDER BY sort_order, name")
+    fun observeRewards(): Flow<List<RewardEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRewards(rows: List<RewardEntity>)
+
+    @Query("DELETE FROM rewards WHERE id NOT IN (:keepIds)")
+    suspend fun deleteRewardsExcept(keepIds: List<Int>)
+
     @Query("SELECT COUNT(*) FROM items")
     suspend fun itemCount(): Int
 }
@@ -178,7 +217,7 @@ interface SaleDao {
           COUNT(*)                                 AS count,
           COALESCE(SUM(total_cents), 0)            AS gross,
           COALESCE(SUM(CASE WHEN payment_type='cash' THEN total_cents ELSE 0 END), 0) AS cash,
-          COALESCE(SUM(CASE WHEN payment_type='card' THEN total_cents ELSE 0 END), 0) AS card
+          COALESCE(SUM(CASE WHEN payment_type='rfid' THEN total_cents ELSE 0 END), 0) AS band
         FROM sales
         WHERE client_created_at >= :sinceIso AND status IN ('paid','partial_refund')
     """)
@@ -189,7 +228,7 @@ data class SalesTotals(
     val count: Int = 0,
     val gross: Int = 0,
     val cash: Int = 0,
-    val card: Int = 0,
+    val band: Int = 0,   // RFID stored-value band sales
 )
 
 @Dao
@@ -231,12 +270,14 @@ interface TicketDao {
     entities = [
         ItemEntity::class,
         CategoryEntity::class,
+        ActivityEntity::class,
+        RewardEntity::class,
         SaleEntity::class,
         SaleLineEntity::class,
         TicketEntity::class,
         TicketLineEntity::class,
     ],
-    version = 2,
+    version = 4,   // v4: activities + rewards (loyalty catalogs)
     exportSchema = false,
 )
 abstract class AppDb : RoomDatabase() {

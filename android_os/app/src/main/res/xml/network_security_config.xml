@@ -13,6 +13,8 @@
         <domain includeSubdomains="true">localhost</domain>
         <domain includeSubdomains="true">127.0.0.1</domain>
         <!-- This Mac's current LAN IP (for a real phone on the same Wi-Fi) -->
+        <domain includeSubdomains="true">192.168.108.244</domain>
+        <!-- Kept: a second GetQuick host that also lives on this LAN -->
         <domain includeSubdomains="true">192.168.108.215</domain>
         <!-- Common private ranges -->
         <domain includeSubdomains="true">192.168.0.0</domain>

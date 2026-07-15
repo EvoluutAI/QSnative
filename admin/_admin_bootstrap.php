@@ -8,6 +8,9 @@ date_default_timezone_set('UTC');
 session_start();
 
 $CFG = require __DIR__ . '/../api/_config.php';
+require_once __DIR__ . '/../api/_uploads.php';
+require_once __DIR__ . '/../api/_customers.php';
+require_once __DIR__ . '/../api/_settings.php';
 
 // ---------- DB ----------
 function db(): PDO {
@@ -143,7 +146,10 @@ function layout_head(string $title, bool $chrome = true): void {
     <a href="items.php"      class="subnav__link <?= str_starts_with($self,'item')?'is-active':'' ?>">Items</a>
     <a href="categories.php" class="subnav__link <?= str_starts_with($self,'categor')?'is-active':'' ?>">Categories</a>
     <a href="modifiers.php"  class="subnav__link <?= str_starts_with($self,'modifier')?'is-active':'' ?>">Modifiers</a>
-    <a href="cards.php"      class="subnav__link <?= str_starts_with($self,'card')?'is-active':'' ?>">Cards</a>
+    <a href="wristbands.php" class="subnav__link <?= str_starts_with($self,'wristband')?'is-active':'' ?>">Wristbands</a>
+    <a href="activities.php" class="subnav__link <?= str_starts_with($self,'activit')?'is-active':'' ?>">Activities</a>
+    <a href="rewards.php"    class="subnav__link <?= str_starts_with($self,'reward')?'is-active':'' ?>">Rewards</a>
+    <a href="customers.php"  class="subnav__link <?= str_starts_with($self,'customer')?'is-active':'' ?>">Customers</a>
     <a href="users.php"      class="subnav__link <?= $self==='users.php'?'is-active':'' ?>">Staff</a>
     <a href="settings.php"   class="subnav__link <?= $self==='settings.php'?'is-active':'' ?>">Settings</a>
   </nav>

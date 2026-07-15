@@ -1,6 +1,7 @@
 package com.getquick.posnative.ui.checkout
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +41,7 @@ import com.getquick.posnative.nfc.NfcState
 import com.getquick.posnative.nfc.nfcState
 import com.getquick.posnative.sl
 import com.getquick.posnative.ui.theme.Bad
+import com.getquick.posnative.ui.theme.Warn
 import com.getquick.posnative.ui.theme.Good
 import com.getquick.posnative.ui.theme.Ink
 import com.getquick.posnative.ui.theme.Ink3
@@ -67,7 +69,9 @@ fun CheckoutScreen(
             totalCents = ui.totalCents,
             method = ui.method,
             changeCents = if (ui.method == PayMethod.CASH) ui.changeCents else 0,
-            cardBalanceAfterCents = ui.cardBalanceAfterCents,
+            wristbandBalanceAfterCents = ui.wristbandBalanceAfterCents,
+            pointsAppliedCents = ui.pointsAppliedCents,
+            pointsBalanceAfter = ui.pointsBalanceAfter,
             didSync = ui.didSync,
             currency = currency,
             onDone = onCompleted,
@@ -104,7 +108,7 @@ fun CheckoutScreen(
                 .fillMaxSize()
                 .padding(horizontal = 18.dp)
         ) {
-            // Total card
+            // Total panel
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -123,7 +127,7 @@ fun CheckoutScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        ui.totalCents.formatMoneyWithCode(currency),
+                        ui.remainderCents.formatMoneyWithCode(currency),
                         color = Color.White,
                         fontSize = 38.sp,
                         fontWeight = FontWeight.Black,
@@ -136,6 +140,14 @@ fun CheckoutScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
+                    if (ui.pointsToApply > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "${ui.pointsToApply} pts applied · −${ui.pointsDiscountCents.formatMoneyWithCode(currency)} " +
+                                "of ${ui.totalCents.formatMoneyWithCode(currency)}",
+                            color = Color(0xFFFCD34D), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
 
@@ -146,12 +158,25 @@ fun CheckoutScreen(
                 scannedKeyfob = ui.scannedKeyfob,
                 balanceCents = ui.keyfobBalanceCents,
                 looking = ui.lookingBalance,
-                sufficient = ui.rfidReady,
+                sufficient = !ui.willRunTab,
                 totalCents = ui.totalCents,
                 currency = currency,
                 onScanned = vm::onKeyfobScanned,
                 onRescan = vm::clearKeyfob,
             )
+
+            // Pay with points — only when a wristband with usable points is on the reader.
+            if (ui.rfidReady && ui.maxApplicablePoints > 0) {
+                Spacer(Modifier.height(12.dp))
+                PointsApplyPanel(
+                    pointsBalance = ui.pointsBalance,
+                    applied = ui.pointsToApply,
+                    valueCents = ui.pointsDiscountCents,
+                    maxValueCents = ui.maxApplicablePoints * ui.centsPerPoint,
+                    currency = currency,
+                    onToggle = vm::toggleMaxPoints,
+                )
+            }
 
             ui.error?.let {
                 Spacer(Modifier.height(10.dp))
@@ -181,10 +206,52 @@ fun CheckoutScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    if (ui.processing) "Processing…" else "Charge Card · ${ui.totalCents.formatMoneyWithCode(currency)}",
+                    when {
+                        ui.processing        -> "Processing…"
+                        ui.remainderCents == 0 -> "Pay with Points · ${ui.pointsToApply} pts"
+                        ui.willRunTab        -> "Charge to Tab · ${ui.remainderCents.formatMoneyWithCode(currency)}"
+                        else                 -> "Charge Wristband · ${ui.remainderCents.formatMoneyWithCode(currency)}"
+                    },
                     color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun PointsApplyPanel(
+    pointsBalance: Int,
+    applied: Int,
+    valueCents: Int,
+    maxValueCents: Int,
+    currency: String,
+    onToggle: () -> Unit,
+) {
+    val on = applied > 0
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .background(if (on) Color(0xFFFEF3C7) else PaperSurf)
+            .border(1.dp, if (on) Color(0xFFF59E0B) else Color(0xFFE2E8F0), RoundedCornerShape(14.dp))
+            .clickable(onClick = onToggle)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Pay with points", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                if (on) "$applied pts applied · −${valueCents.formatMoneyWithCode(currency)}"
+                else "$pointsBalance pts available · up to ${maxValueCents.formatMoneyWithCode(currency)}",
+                color = Mute, fontSize = 12.sp,
+            )
+        }
+        Box(
+            modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                .background(if (on) Bad else Good).padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Text(if (on) "Remove" else "Use max", color = Color.White,
+                fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
     }
 }
@@ -203,7 +270,7 @@ private fun TapPanel(
     val ctx = LocalContext.current
     val state = nfcState(ctx)
 
-    // Arm the reader only while this panel is shown and no card is captured yet.
+    // Arm the reader only while this panel is shown and no wristband is captured yet.
     NfcReaderEffect(active = state == NfcState.READY && scannedKeyfob == null, onTag = onScanned)
 
     val loaded = scannedKeyfob != null && !looking && balanceCents != null
@@ -234,7 +301,7 @@ private fun TapPanel(
         Column(modifier = Modifier.weight(1f)) {
             when {
                 scannedKeyfob != null && looking -> {
-                    Text("Card $scannedKeyfob", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Wristband $scannedKeyfob", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(color = Primary, strokeWidth = 2.dp,
@@ -244,29 +311,34 @@ private fun TapPanel(
                     }
                 }
                 loaded -> {
-                    Text("Balance ${balanceCents!!.formatMoneyWithCode(currency)}",
-                        color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Black)
-                    Spacer(Modifier.height(2.dp))
+                    val owing = balanceCents!! < 0
                     Text(
-                        if (sufficient) "Card $scannedKeyfob · covers ${totalCents.formatMoney()}"
-                        else "Card $scannedKeyfob · short ${(totalCents - balanceCents).formatMoney()}",
-                        color = if (sufficient) Good else Bad, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                        if (owing) "Outstanding ${(-balanceCents).formatMoneyWithCode(currency)}"
+                        else "Balance ${balanceCents.formatMoneyWithCode(currency)}",
+                        color = if (owing) Bad else Ink, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                    Spacer(Modifier.height(2.dp))
+                    // A short balance is no longer a decline — it runs a tab (server-capped).
+                    val newOutstanding = totalCents - balanceCents
+                    Text(
+                        if (sufficient) "Wristband $scannedKeyfob · covers ${totalCents.formatMoney()}"
+                        else "Wristband $scannedKeyfob · runs a tab → owes ${newOutstanding.formatMoney()}",
+                        color = if (sufficient) Good else Warn, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                     )
                 }
                 state == NfcState.READY -> {
-                    Text("Tap RFID card", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Tap RFID wristband", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(2.dp))
-                    Text("Hold the card to the back of the device…", color = Ink3, fontSize = 12.sp)
+                    Text("Hold the wristband to the back of the device…", color = Ink3, fontSize = 12.sp)
                 }
                 state == NfcState.DISABLED -> {
                     Text("NFC is off", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(2.dp))
-                    Text("Enable NFC in system settings to tap cards.", color = Ink3, fontSize = 12.sp)
+                    Text("Enable NFC in system settings to tap wristbands.", color = Ink3, fontSize = 12.sp)
                 }
                 else -> {
                     Text("No NFC on this device", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(2.dp))
-                    Text("This device can't read RFID cards.", color = Ink3, fontSize = 12.sp)
+                    Text("This device can't read RFID wristbands.", color = Ink3, fontSize = 12.sp)
                 }
             }
         }
@@ -290,7 +362,9 @@ private fun ReceiptScreen(
     totalCents: Int,
     method: PayMethod,
     changeCents: Int,
-    cardBalanceAfterCents: Int?,
+    wristbandBalanceAfterCents: Int?,
+    pointsAppliedCents: Int = 0,
+    pointsBalanceAfter: Int? = null,
     didSync: Boolean,
     currency: String,
     onDone: () -> Unit,
@@ -331,16 +405,24 @@ private fun ReceiptScreen(
         Text(
             when (method) {
                 PayMethod.CASH -> "Cash · Change ${changeCents.formatMoney()}"
-                PayMethod.CARD -> "Card"
-                PayMethod.TAP_TO_PAY ->
-                    if (cardBalanceAfterCents != null)
-                        "RFID Card · Balance ${cardBalanceAfterCents.formatMoneyWithCode(currency)}"
-                    else "RFID Card"
+                PayMethod.TAP_TO_PAY -> when {
+                    wristbandBalanceAfterCents == null -> "RFID Wristband"
+                    wristbandBalanceAfterCents < 0     -> "RFID Wristband · Outstanding ${(-wristbandBalanceAfterCents).formatMoneyWithCode(currency)}"
+                    else                          -> "RFID Wristband · Balance ${wristbandBalanceAfterCents.formatMoneyWithCode(currency)}"
+                }
             },
             color = Mute,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
         )
+        if (pointsAppliedCents > 0) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Points paid ${pointsAppliedCents.formatMoneyWithCode(currency)}" +
+                    (pointsBalanceAfter?.let { " · $it pts left" } ?: ""),
+                color = Color(0xFFB45309), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Text(
             if (didSync) "✓ Synced to backend" else "⏳ Saved locally · will sync next try",

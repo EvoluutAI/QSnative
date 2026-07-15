@@ -26,6 +26,13 @@ data class CartLine(
     val lineTotalCents: Int get() = unitPriceCents * qty
 }
 
+/** The band-driven park flow: tap a band, identify (or enroll) the customer, then park. */
+sealed interface ParkState {
+    data object AwaitingTap : ParkState                        // "tap the customer's band"
+    data object Looking : ParkState                            // resolving the tapped UID
+    data class Unidentified(val keyfob: String) : ParkState    // no profile → offer to enroll
+}
+
 data class PosUi(
     val items: List<ItemEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
@@ -39,6 +46,10 @@ data class PosUi(
     /** When non-null, the cart was resumed from this ticket. */
     val activeTicketId: String? = null,
     val activeTicketName: String? = null,
+    /** Non-null while parking a ticket (drives the park dialog + NFC reader). */
+    val parkState: ParkState? = null,
+    /** Name of the customer the cart was just parked for (brief confirmation). */
+    val parkedForName: String? = null,
 )
 
 class PosVm(
@@ -129,48 +140,89 @@ class PosVm(
         }
     }
 
-    /** Save cart as a ticket. If we came from a ticket, overwrite it; else create a new one. */
-    fun parkAsTicket(name: String, onSaved: () -> Unit) {
+    // ---- Band-driven park flow ----
+
+    /** "Park" tapped — start the flow: prompt to tap the customer's band. */
+    fun startPark() {
+        if (_ui.value.cart.isEmpty()) return
+        _ui.update { it.copy(parkState = ParkState.AwaitingTap, error = null) }
+    }
+
+    fun cancelPark() = _ui.update { it.copy(parkState = null) }
+
+    /** A band was tapped while parking. Identify the customer, or offer to enroll. */
+    fun onParkKeyfob(keyfob: String) {
+        if (keyfob.isBlank() || _ui.value.parkState !is ParkState.AwaitingTap) return
+        _ui.update { it.copy(parkState = ParkState.Looking) }
         viewModelScope.launch {
-            val state = _ui.value
-            if (state.cart.isEmpty()) return@launch
-
-            val now = isoUtcNow()
-            val userId = sl.session.userId()
-            val ticketId = state.activeTicketId ?: newUuid()
-            val subtotal = state.cart.sumOf { it.lineTotalCents }
-
-            val ticket = TicketEntity(
-                id = ticketId,
-                name = name.ifBlank { "Untitled" },
-                userId = userId,
-                status = "open",
-                subtotalCents = subtotal,
-                totalCents = subtotal,
-                createdAt = state.activeTicketId?.let {
-                    sl.ticketRepo.ticket(it)?.createdAt
-                } ?: now,
-                updatedAt = now,
-            )
-            val lines = state.cart.map { l ->
-                TicketLineEntity(
-                    id = newUuid(),
-                    ticketId = ticketId,
-                    itemId = l.itemId,
-                    nameSnapshot = l.name,
-                    qty = l.qty,
-                    unitPriceCents = l.unitPriceCents,
-                    lineTotalCents = l.lineTotalCents,
-                )
-            }
-            sl.ticketRepo.saveTicket(ticket, lines)
-
-            _ui.update {
-                it.copy(cart = emptyList(), activeTicketId = null, activeTicketName = null)
-            }
-            onSaved()
+            sl.accountRepo.lookup(keyfob)
+                .onSuccess { r ->
+                    if (r.found && r.customer != null) {
+                        parkTicket(r.customer.name, keyfob)
+                    } else {
+                        // Unregistered band (or a wristband with no profile) — enrol first.
+                        _ui.update { it.copy(parkState = ParkState.Unidentified(keyfob)) }
+                    }
+                }
+                .onFailure { t ->
+                    _ui.update { it.copy(parkState = null, error = "Couldn't read band: ${t.message}") }
+                }
         }
     }
+
+    /** Returning from enrolment for [keyfob] — the profile now exists, so park the ticket. */
+    fun parkAfterEnroll(keyfob: String) {
+        if (_ui.value.cart.isEmpty()) return
+        _ui.update { it.copy(parkState = ParkState.Looking) }
+        viewModelScope.launch {
+            sl.accountRepo.lookup(keyfob)
+                .onSuccess { r -> parkTicket(r.customer?.name ?: r.holder_name ?: "Customer", keyfob) }
+                .onFailure { t -> _ui.update { it.copy(parkState = null, error = "Couldn't read band: ${t.message}") } }
+        }
+    }
+
+    /** Save the cart as a ticket for [name], tied to [keyfob]. Overwrites if resumed from a ticket. */
+    private suspend fun parkTicket(name: String, keyfob: String) {
+        val state = _ui.value
+        if (state.cart.isEmpty()) return
+
+        val now = isoUtcNow()
+        val userId = sl.session.userId()
+        val ticketId = state.activeTicketId ?: newUuid()
+        val subtotal = state.cart.sumOf { it.lineTotalCents }
+
+        val ticket = TicketEntity(
+            id = ticketId,
+            name = name.ifBlank { "Customer" },
+            keyfob = keyfob,
+            userId = userId,
+            status = "open",
+            subtotalCents = subtotal,
+            totalCents = subtotal,
+            createdAt = state.activeTicketId?.let { sl.ticketRepo.ticket(it)?.createdAt } ?: now,
+            updatedAt = now,
+        )
+        val lines = state.cart.map { l ->
+            TicketLineEntity(
+                id = newUuid(),
+                ticketId = ticketId,
+                itemId = l.itemId,
+                nameSnapshot = l.name,
+                qty = l.qty,
+                unitPriceCents = l.unitPriceCents,
+                lineTotalCents = l.lineTotalCents,
+            )
+        }
+        sl.ticketRepo.saveTicket(ticket, lines)
+
+        _ui.update {
+            it.copy(cart = emptyList(), activeTicketId = null, activeTicketName = null,
+                parkState = null, parkedForName = name)
+        }
+    }
+
+    /** Dismiss the "parked for X" confirmation. */
+    fun clearParkedConfirmation() = _ui.update { it.copy(parkedForName = null) }
 
     /** When user tapped a ticket in the Tickets screen, hydrate the POS cart. */
     private suspend fun hydrateFromTicket(ticketId: String) {

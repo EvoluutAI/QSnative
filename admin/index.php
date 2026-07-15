@@ -123,7 +123,7 @@ layout_head('Dashboard');
         <tr>
           <td class="num"><?= h(date('H:i', strtotime($r['client_created_at']))) ?></td>
           <td><?= h($r['cashier'] ?? '—') ?></td>
-          <td><span class="tag tag--<?= $r['payment_type']==='card'?'blue':'cyan' ?>"><?= h($r['payment_type']) ?></span></td>
+          <td><span class="tag tag--<?= $r['payment_type']==='rfid'?'blue':'cyan' ?>"><?= h($r['payment_type']) ?></span></td>
           <td><span class="tag <?= $r['status']==='paid'?'tag--good':'tag--warn' ?>"><?= h($r['status']) ?></span></td>
           <td class="right price"><?= fmt_money((int)$r['total_cents']) ?></td>
           <td class="code"><?= h(substr($r['id'], 0, 8)) ?>…</td>

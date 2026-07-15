@@ -23,7 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AttachMoney
 import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.CreditCard
+import androidx.compose.material.icons.outlined.Contactless
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -105,7 +105,7 @@ fun HistoryScreen(onBack: () -> Unit) {
                 count = ui.totals.count,
                 gross = ui.totals.gross,
                 cash = ui.totals.cash,
-                card = ui.totals.card,
+                band = ui.totals.band,
                 currency = currency,
             )
         }
@@ -162,7 +162,7 @@ private fun PeriodChip(label: String, active: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SummaryCard(count: Int, gross: Int, cash: Int, card: Int, currency: String) {
+private fun SummaryCard(count: Int, gross: Int, cash: Int, band: Int, currency: String) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -196,7 +196,7 @@ private fun SummaryCard(count: Int, gross: Int, cash: Int, card: Int, currency: 
             ) {
                 MiniStat(icon = Icons.Outlined.AttachMoney, label = "Cash", value = cash.formatMoney(),
                     modifier = Modifier.weight(1f))
-                MiniStat(icon = Icons.Outlined.CreditCard, label = "Card", value = card.formatMoney(),
+                MiniStat(icon = Icons.Outlined.Contactless, label = "Band", value = band.formatMoney(),
                     modifier = Modifier.weight(1f))
             }
         }
@@ -384,8 +384,7 @@ private fun SaleCard(
 private fun PaymentTag(method: String) {
     val (color, label) = when (method) {
         "cash" -> Good to "CASH"
-        "card" -> Primary to "CARD"
-        "split" -> Primary to "SPLIT"
+        "rfid" -> Primary to "BAND"
         else -> Mute to method.uppercase()
     }
     Box(

@@ -122,6 +122,103 @@
   }
   wireConfirms();
 
+  /* ===== Reusable styled confirm dialog (Confirm / Cancel) ===== */
+  let _cdlg = null;
+  function adminConfirm(message) {
+    return new Promise((resolve) => {
+      if (!_cdlg) {
+        _cdlg = document.createElement('div');
+        _cdlg.className = 'cdlg';
+        _cdlg.hidden = true;
+        _cdlg.innerHTML =
+          '<div class="cdlg__backdrop"></div>' +
+          '<div class="cdlg__panel" role="dialog" aria-modal="true">' +
+            '<div class="cdlg__msg"></div>' +
+            '<div class="cdlg__actions">' +
+              '<button type="button" class="btn btn--ghost cdlg__cancel">Cancel</button>' +
+              '<button type="button" class="btn cdlg__ok">Confirm</button>' +
+            '</div>' +
+          '</div>';
+        document.body.appendChild(_cdlg);
+      }
+      const el = _cdlg;
+      el.querySelector('.cdlg__msg').textContent = message || 'Apply these changes?';
+      el.hidden = false;
+      requestAnimationFrame(() => el.classList.add('show'));
+      const ok = el.querySelector('.cdlg__ok');
+      const cancel = el.querySelector('.cdlg__cancel');
+      const backdrop = el.querySelector('.cdlg__backdrop');
+      const onKey = (e) => {
+        if (e.key === 'Escape') close(false);
+        if (e.key === 'Enter') close(true);
+      };
+      function close(result) {
+        el.classList.remove('show');
+        setTimeout(() => { el.hidden = true; }, 180);
+        ok.onclick = cancel.onclick = backdrop.onclick = null;
+        document.removeEventListener('keydown', onKey);
+        resolve(result);
+      }
+      ok.onclick = () => close(true);
+      cancel.onclick = () => close(false);
+      backdrop.onclick = () => close(false);
+      document.addEventListener('keydown', onKey);
+      setTimeout(() => ok.focus(), 20);
+    });
+  }
+  window.adminConfirm = adminConfirm;
+
+  /* ===== Dirty-field highlight on .js-edit forms =====
+     Uses form.elements so it also tracks controls linked by the `form=` attribute
+     (the admin row-edit forms are detached — inputs live in sibling cells). */
+  function wireDirty(scope) {
+    (scope || document).querySelectorAll('form.js-edit:not([data-dwired])').forEach((form) => {
+      form.dataset.dwired = '1';
+      const controls = Array.from(form.elements).filter((c) =>
+        (c.tagName === 'INPUT' || c.tagName === 'SELECT' || c.tagName === 'TEXTAREA') &&
+        c.type !== 'hidden' && c.type !== 'submit' && c.type !== 'button');
+      const anyDirty = () => controls.some((c) =>
+        (c.type === 'checkbox' ? String(c.checked) : c.value) !== c.dataset.initial);
+      controls.forEach((c) => {
+        c.dataset.initial = c.type === 'checkbox' ? String(c.checked) : c.value;
+        const mark = () => {
+          const now = c.type === 'checkbox' ? String(c.checked) : c.value;
+          c.classList.toggle('is-dirty', now !== c.dataset.initial);
+          form.classList.toggle('is-dirty', anyDirty());
+        };
+        c.addEventListener('input', mark);
+        c.addEventListener('change', mark);
+      });
+    });
+  }
+  wireDirty();
+
+  /* ===== Clickable table rows (tr[data-href]) ===== */
+  document.querySelectorAll('tr[data-href]').forEach((tr) => {
+    tr.style.cursor = 'pointer';
+    tr.addEventListener('click', (e) => {
+      if (e.target.closest('a, button, input, select, label')) return;
+      window.location.href = tr.dataset.href;
+    });
+  });
+
+  /* ===== Confirm before submitting .js-confirm forms ===== */
+  function wireConfirmForms(scope) {
+    (scope || document).querySelectorAll('form.js-confirm:not([data-cfwired])').forEach((form) => {
+      form.dataset.cfwired = '1';
+      form.addEventListener('submit', (e) => {
+        // An edit form with nothing changed submits straight through.
+        if (form.classList.contains('js-edit') && !form.classList.contains('is-dirty')) return;
+        e.preventDefault();
+        adminConfirm(form.dataset.confirmMsg || 'Save these changes?').then((okd) => {
+          // form.submit() bypasses this submit handler, so no re-prompt loop.
+          if (okd) form.submit();
+        });
+      });
+    });
+  }
+  wireConfirmForms();
+
   /* ===== Auto-dismiss flash ===== */
   setTimeout(() => {
     document.querySelectorAll('.flash').forEach((f) => {

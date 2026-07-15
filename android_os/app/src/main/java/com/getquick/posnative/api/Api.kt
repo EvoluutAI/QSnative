@@ -6,14 +6,19 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.logging.HttpLoggingInterceptor
+import retrofit2.HttpException
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.GET
+import retrofit2.http.Multipart
 import retrofit2.http.POST
+import retrofit2.http.Part
 import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
 
@@ -48,6 +53,20 @@ data class CatalogResponse(
     val modifier_groups: List<Any> = emptyList(),
     val modifier_options: List<Any> = emptyList(),
     val item_modifier_groups: List<Any> = emptyList(),
+    val activities: List<ActivityDto> = emptyList(),
+    val rewards: List<RewardDto> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class ActivityDto(
+    val id: Int, val name: String, val points_value: Int = 0,
+    val active: Int = 1, val sort_order: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
+data class RewardDto(
+    val id: Int, val name: String, val points_cost: Int = 0,
+    val active: Int = 1, val sort_order: Int = 0,
 )
 
 @JsonClass(generateAdapter = true)
@@ -130,7 +149,73 @@ data class HealthResponse(
 @JsonClass(generateAdapter = true)
 data class ErrorResponse(val error: String, val detail: String? = null)
 
-// ---------- Stored-value cards (RFID keyfob) ----------
+// ---------- Customer profiles ----------
+
+/** The profile bound to a keyfob. Null on an account means the wristband has no profile yet. */
+@JsonClass(generateAdapter = true)
+data class CustomerDto(
+    val id: Int,
+    val name: String,
+    val photo_url: String? = null,
+    val email: String? = null,
+    val phone: String? = null,
+    val active: Boolean = true,
+    val contactable: Boolean = true,
+)
+
+@JsonClass(generateAdapter = true)
+data class EnrollAccountDto(
+    val keyfob: String,
+    val balance_cents: Int = 0,
+    val active: Boolean = true,
+)
+
+@JsonClass(generateAdapter = true)
+data class EnrollResponse(
+    val ok: Boolean = true,
+    val customer: CustomerDto,
+    val account: EnrollAccountDto,
+)
+
+/** One row in the "Assign to Customer" picker. has_band = already holds an active wristband. */
+@JsonClass(generateAdapter = true)
+data class CustomerListItem(
+    val id: Int,
+    val name: String,
+    val phone: String? = null,
+    val has_band: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class CustomerListResponse(
+    val customers: List<CustomerListItem> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class AssignRequest(
+    val keyfob: String,
+    val customer_id: Int,
+)
+
+@JsonClass(generateAdapter = true)
+data class AssignResponse(
+    val ok: Boolean = false,
+    val customer: CustomerDto? = null,
+    val error: String? = null,   // "band_taken" | "customer_already_has_band" | "customer_not_found"
+)
+
+// ---------- Settings ----------
+
+@JsonClass(generateAdapter = true)
+data class SettingsUpdateRequest(val topup_denominations_cents: List<Int>)
+
+@JsonClass(generateAdapter = true)
+data class SettingsUpdateResponse(
+    val ok: Boolean = true,
+    val topup_denominations_cents: List<Int> = emptyList(),
+)
+
+// ---------- Stored-value wristbands (RFID keyfob) ----------
 
 @JsonClass(generateAdapter = true)
 data class AccountDto(
@@ -138,7 +223,10 @@ data class AccountDto(
     val keyfob: String,
     val holder_name: String? = null,
     val balance_cents: Int = 0,
+    val points_balance: Int = 0,      // loyalty points on the wristband
+    val outstanding_cents: Int = 0,   // > 0 when the band is running a tab (owes)
     val active: Boolean = true,
+    val customer: CustomerDto? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -173,12 +261,73 @@ data class LedgerEntryDto(
 )
 
 @JsonClass(generateAdapter = true)
-data class CardLedgerResponse(
+data class WristbandLedgerResponse(
     val keyfob: String,
     val found: Boolean = false,
     val holder_name: String? = null,
     val balance_cents: Int = 0,
+    val points_balance: Int = 0,      // loyalty points on the wristband
+    val outstanding_cents: Int = 0,   // > 0 when the band is running a tab (owes)
+    val total_entries: Int = 0,       // full activity count; entries[] may be a slice
+    val customer: CustomerDto? = null,
     val entries: List<LedgerEntryDto> = emptyList(),
+)
+
+// ---------- Loyalty points ----------
+
+@JsonClass(generateAdapter = true)
+data class EarnRequest(
+    val keyfob: String,
+    val activity_id: Int,
+    val note: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class EarnResponse(
+    val ok: Boolean = false,
+    val keyfob: String? = null,
+    val activity_id: Int = 0,
+    val activity_name: String? = null,
+    val points_awarded: Int = 0,
+    val points_balance: Int = 0,
+    val error: String? = null,        // "activity_not_found" | "activity_inactive"
+)
+
+@JsonClass(generateAdapter = true)
+data class RedeemRequest(
+    val keyfob: String,
+    val reward_id: Int,
+    val note: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class RedeemResponse(
+    val ok: Boolean = false,
+    val keyfob: String? = null,
+    val reward_id: Int = 0,
+    val reward_name: String? = null,
+    val points_spent: Int = 0,
+    val points_balance: Int = 0,
+    val error: String? = null,        // "reward_not_found" | "reward_inactive" | "insufficient_points"
+)
+
+@JsonClass(generateAdapter = true)
+data class SpendPointsRequest(
+    val keyfob: String,
+    val points: Int,
+    val transaction_id: String,
+    val note: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SpendPointsResponse(
+    val ok: Boolean = false,
+    val already: Boolean = false,
+    val keyfob: String? = null,
+    val points_spent: Int = 0,
+    val points_balance: Int = 0,
+    val value_cents: Int = 0,         // cash value applied to the sale
+    val error: String? = null,        // "wristband_not_found" | "insufficient_points"
 )
 
 @JsonClass(generateAdapter = true)
@@ -190,12 +339,28 @@ data class ChargeRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class VoidRequest(
+    val keyfob: String,
+    val ledger_id: Int,
+    val reason: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class VoidResponse(
+    val ok: Boolean = false,
+    val already: Boolean = false,
+    val amount_cents: Int = 0,
+    val balance_cents: Int = 0,
+    val outstanding_cents: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
 data class ChargeResponse(
     val ok: Boolean,
     val keyfob: String? = null,
     val amount_cents: Int = 0,
     val balance_cents: Int = 0,
-    val error: String? = null,      // "insufficient_funds" | "card_not_found" | "card_inactive"
+    val error: String? = null,      // "insufficient_funds" | "wristband_not_found" | "wristband_inactive"
     val already: Boolean = false,   // true if this sale was already charged
 )
 
@@ -218,7 +383,10 @@ interface Api {
     suspend fun accountByKeyfob(@Query("keyfob") keyfob: String): AccountDto
 
     @GET("accounts/ledger.php")
-    suspend fun cardLedger(@Query("keyfob") keyfob: String): CardLedgerResponse
+    suspend fun wristbandLedger(
+        @Query("keyfob") keyfob: String,
+        @Query("limit") limit: Int? = null,
+    ): WristbandLedgerResponse
 
     @POST("accounts/topup.php")
     suspend fun topUp(@Body req: TopUpRequest): TopUpResponse
@@ -226,9 +394,51 @@ interface Api {
     @POST("accounts/charge.php")
     suspend fun charge(@Body req: ChargeRequest): ChargeResponse
 
+    @POST("accounts/void.php")
+    suspend fun voidCharge(@Body req: VoidRequest): VoidResponse
+
+    @POST("accounts/earn.php")
+    suspend fun earn(@Body req: EarnRequest): EarnResponse
+
+    @POST("accounts/redeem.php")
+    suspend fun redeem(@Body req: RedeemRequest): RedeemResponse
+
+    @POST("accounts/spend_points.php")
+    suspend fun spendPoints(@Body req: SpendPointsRequest): SpendPointsResponse
+
+    @GET("customers/index.php")
+    suspend fun listCustomers(@Query("q") q: String? = null): CustomerListResponse
+
+    @POST("customers/assign.php")
+    suspend fun assignCustomer(@Body req: AssignRequest): AssignResponse
+
+    @Multipart
+    @POST("customers/enroll.php")
+    suspend fun enrollCustomer(
+        @Part("keyfob") keyfob: RequestBody,
+        @Part("name") name: RequestBody,
+        @Part("email") email: RequestBody?,
+        @Part("phone") phone: RequestBody?,
+        @Part("contactable") contactable: RequestBody,
+        @Part photo: MultipartBody.Part,
+    ): EnrollResponse
+
+    @POST("settings/update.php")
+    suspend fun updateSettings(@Body req: SettingsUpdateRequest): SettingsUpdateResponse
+
     @POST("auth/logout.php")
     suspend fun logout(): Map<String, Any?>
 }
+
+/**
+ * A 4xx/5xx the server explained in its JSON body — `error` is the machine code
+ * ("already_enrolled", "photo_rejected", …). Anything else stays a plain IOException.
+ */
+class ApiException(
+    val status: Int,
+    val error: String?,
+    val detail: String? = null,
+) : Exception(error ?: "http_$status")
 
 // ---------- HTTP client ----------
 
@@ -282,6 +492,27 @@ class ApiClient(private val session: SessionStore) {
     fun invalidate() {
         cachedApi = null
         cachedBaseUrl = null
+    }
+
+    /** Turn a Retrofit HTTP failure into an ApiException carrying the server's error code. */
+    fun asApiException(t: Throwable): Throwable {
+        if (t !is HttpException) return t
+        val body = runCatching { t.response()?.errorBody()?.string() }.getOrNull()
+        val parsed = body?.let { runCatching { moshi.adapter(ErrorResponse::class.java).fromJson(it) }.getOrNull() }
+        return ApiException(t.code(), parsed?.error, parsed?.detail)
+    }
+
+    /**
+     * Base URL for images. `image_url` / `photo_url` are stored relative to admin/,
+     * so they resolve against the server root rather than the api/ path.
+     *
+     * The trailing "api/" is stripped case-insensitively — a keyboard that autocapitalises
+     * the saved URL to ".../API/" must not leave a stray segment that 404s every image.
+     */
+    suspend fun imageBaseUrl(): String {
+        val base = ensureTrailingSlash(session.baseUrl())
+        val root = if (base.endsWith("api/", ignoreCase = true)) base.dropLast(4) else base
+        return root + "admin/"
     }
 
     private fun ensureTrailingSlash(s: String): String =

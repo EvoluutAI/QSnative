@@ -2,13 +2,16 @@ package com.getquick.posnative.data
 
 import android.content.Context
 import com.getquick.posnative.api.ApiClient
+import com.getquick.posnative.api.EnrollResponse
 import com.getquick.posnative.api.LoginRequest
 import com.getquick.posnative.api.SyncBatch
 import com.getquick.posnative.api.TxDto
 import com.getquick.posnative.api.TxItemDto
+import com.getquick.posnative.db.ActivityEntity
 import com.getquick.posnative.db.CatalogDao
 import com.getquick.posnative.db.CategoryEntity
 import com.getquick.posnative.db.ItemEntity
+import com.getquick.posnative.db.RewardEntity
 import com.getquick.posnative.db.SaleDao
 import com.getquick.posnative.db.SaleEntity
 import com.getquick.posnative.db.SaleLineEntity
@@ -18,6 +21,11 @@ import com.getquick.posnative.db.TicketLineEntity
 import com.getquick.posnative.util.deviceId
 import com.getquick.posnative.util.deviceLabel
 import com.getquick.posnative.util.isoUtcNow
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 
 /** Login + sign-out. */
 class AuthRepo(
@@ -57,6 +65,8 @@ class CatalogRepo(
     fun observeItems() = dao.observeActiveItems()
     fun observeItemsInCategory(catId: Int) = dao.observeItemsInCategory(catId)
     fun observeCategories() = dao.observeCategories()
+    fun observeActivities() = dao.observeActivities()
+    fun observeRewards() = dao.observeRewards()
     suspend fun item(id: Int) = dao.item(id)
 
     suspend fun refreshFromServer(): Result<Unit> = runCatching {
@@ -87,10 +97,26 @@ class CatalogRepo(
                 sortOrder = it.sort_order, active = it.active == 1,
             )
         }
+        val activities = resp.activities.map {
+            ActivityEntity(
+                id = it.id, name = it.name, pointsValue = it.points_value,
+                sortOrder = it.sort_order, active = it.active == 1,
+            )
+        }
+        val rewards = resp.rewards.map {
+            RewardEntity(
+                id = it.id, name = it.name, pointsCost = it.points_cost,
+                sortOrder = it.sort_order, active = it.active == 1,
+            )
+        }
         dao.upsertItems(items)
         dao.upsertCategories(cats)
+        dao.upsertActivities(activities)
+        dao.upsertRewards(rewards)
         dao.deleteItemsExcept(items.map { it.id })
         dao.deleteCategoriesExcept(cats.map { it.id })
+        dao.deleteActivitiesExcept(activities.map { it.id })
+        dao.deleteRewardsExcept(rewards.map { it.id })
     }
 }
 
@@ -166,17 +192,18 @@ class SaleRepo(
     suspend fun linesFor(saleId: String) = dao.linesFor(saleId)
 }
 
-/** Stored-value RFID cards: look up a keyfob's balance and add credit. */
+/** Stored-value RFID wristbands: look up a keyfob's balance and add credit. */
 class AccountRepo(
     private val client: ApiClient,
+    private val session: SessionStore,
 ) {
     suspend fun lookup(keyfob: String) = runCatching {
         client.api().accountByKeyfob(keyfob)
     }
 
-    /** Balance + holder + full activity statement (top-ups, charges with items). */
-    suspend fun ledger(keyfob: String) = runCatching {
-        client.api().cardLedger(keyfob)
+    /** Balance + holder + activity statement. [limit] slices the entries (total_entries has the count). */
+    suspend fun ledger(keyfob: String, limit: Int? = null) = runCatching {
+        client.api().wristbandLedger(keyfob, limit)
     }
 
     suspend fun topUp(
@@ -195,7 +222,7 @@ class AccountRepo(
         )
     }
 
-    /** Debit a card for a sale. Idempotent by [transactionId]. */
+    /** Debit a wristband for a sale. Idempotent by [transactionId]. */
     suspend fun charge(
         keyfob: String,
         amountCents: Int,
@@ -210,6 +237,109 @@ class AccountRepo(
                 note = note?.ifBlank { null },
             )
         )
+    }
+
+    /** Award an activity's loyalty points to a wristband (staff-initiated). */
+    suspend fun earn(keyfob: String, activityId: Int, note: String? = null) = runCatching {
+        client.api().earn(
+            com.getquick.posnative.api.EarnRequest(
+                keyfob = keyfob,
+                activity_id = activityId,
+                note = note?.ifBlank { null },
+            )
+        )
+    }
+
+    /** Redeem a reward against a wristband's points. */
+    suspend fun redeem(keyfob: String, rewardId: Int, note: String? = null) = runCatching {
+        client.api().redeem(
+            com.getquick.posnative.api.RedeemRequest(
+                keyfob = keyfob,
+                reward_id = rewardId,
+                note = note?.ifBlank { null },
+            )
+        )
+    }
+
+    /** Spend points like money toward a sale. Idempotent by [transactionId]. */
+    suspend fun spendPoints(keyfob: String, points: Int, transactionId: String, note: String? = null) = runCatching {
+        client.api().spendPoints(
+            com.getquick.posnative.api.SpendPointsRequest(
+                keyfob = keyfob,
+                points = points,
+                transaction_id = transactionId,
+                note = note?.ifBlank { null },
+            )
+        )
+    }
+
+    /** Existing customers for the "Assign to Customer" picker (optionally filtered by [q]). */
+    suspend fun listCustomers(q: String? = null) = runCatching {
+        client.api().listCustomers(q?.ifBlank { null }).customers
+    }
+
+    /** Link an EXISTING customer to a tapped wristband. One band per customer. */
+    suspend fun assignCustomer(keyfob: String, customerId: Int) = runCatching {
+        client.api().assignCustomer(
+            com.getquick.posnative.api.AssignRequest(keyfob = keyfob, customer_id = customerId)
+        )
+    }
+
+    /**
+     * Create a customer profile and bind it to [keyfob]. Online only — a face photo
+     * is too big to queue, and enrollment is never time-critical the way a sale is.
+     * Failures surface as [ApiException] so the caller can react to "already_enrolled".
+     */
+    suspend fun enroll(
+        keyfob: String,
+        name: String,
+        email: String? = null,
+        phone: String? = null,
+        contactable: Boolean = true,
+        photo: File,
+    ): Result<EnrollResponse> = try {
+        val text = "text/plain".toMediaType()
+        Result.success(
+            client.api().enrollCustomer(
+                keyfob = keyfob.toRequestBody(text),
+                name   = name.toRequestBody(text),
+                email  = email?.ifBlank { null }?.toRequestBody(text),
+                phone  = phone?.ifBlank { null }?.toRequestBody(text),
+                contactable = (if (contactable) "1" else "0").toRequestBody(text),
+                photo  = MultipartBody.Part.createFormData(
+                    "photo", photo.name, photo.asRequestBody("image/jpeg".toMediaType()),
+                ),
+            )
+        )
+    } catch (t: Throwable) {
+        Result.failure(client.asApiException(t))
+    }
+
+    /** Manager/admin: void a band charge (by its ledger id), crediting the amount back. */
+    suspend fun voidCharge(keyfob: String, ledgerId: Int, reason: String? = null) = runCatching {
+        client.api().voidCharge(
+            com.getquick.posnative.api.VoidRequest(
+                keyfob = keyfob, ledger_id = ledgerId, reason = reason?.ifBlank { null },
+            )
+        )
+    }
+
+    /** Manager/admin: change the top-up denomination set. Returns the normalized cents list. */
+    suspend fun updateDenominations(cents: List<Int>): Result<List<Int>> = try {
+        val resp = client.api().updateSettings(
+            com.getquick.posnative.api.SettingsUpdateRequest(topup_denominations_cents = cents)
+        )
+        session.setDenominations(resp.topup_denominations_cents)
+        Result.success(resp.topup_denominations_cents)
+    } catch (t: Throwable) {
+        Result.failure(client.asApiException(t))
+    }
+
+    /** Absolute URL for a stored `photo_url` / `image_url`, or null. */
+    suspend fun imageUrl(relative: String?): String? = when {
+        relative.isNullOrEmpty()       -> null
+        relative.startsWith("http")    -> relative
+        else                           -> client.imageBaseUrl() + relative
     }
 }
 

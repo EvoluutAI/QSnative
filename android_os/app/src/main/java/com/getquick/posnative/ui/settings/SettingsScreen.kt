@@ -2,6 +2,8 @@ package com.getquick.posnative.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +39,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.getquick.posnative.api.ApiException
+import com.getquick.posnative.data.SessionStore
 import com.getquick.posnative.sl
 import com.getquick.posnative.ui.theme.Bad
 import com.getquick.posnative.ui.theme.Good
@@ -68,6 +72,17 @@ fun SettingsScreen(onBack: () -> Unit) {
         if (draft.isEmpty() && baseUrl.isNotEmpty()) draft = baseUrl
     }
 
+    // Top-up denominations (manager/admin only)
+    val role by sl.session.userRoleFlow.collectAsState(initial = null)
+    val denoms by sl.session.denominationsFlow.collectAsState(initial = SessionStore.DEFAULT_DENOMS)
+    var denomDraft by remember { mutableStateOf("") }
+    var denomStatus by remember { mutableStateOf<String?>(null) }
+    var denomOk by remember { mutableStateOf(false) }
+    var denomSaving by remember { mutableStateOf(false) }
+    LaunchedEffect(denoms) {
+        if (denomDraft.isEmpty()) denomDraft = denoms.joinToString(", ") { dollars(it) }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -94,6 +109,7 @@ fun SettingsScreen(onBack: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
@@ -189,6 +205,67 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
 
+            // Top-up amounts (manager/admin only) — the fixed denominations staff can add.
+            if (role == "manager" || role == "admin") {
+                SectionTitle("Top-up amounts")
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(PaperSurf)
+                        .padding(16.dp),
+                ) {
+                    Column {
+                        Text("Amounts staff can add (dollars, comma-separated)",
+                            color = Ink3, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = denomDraft,
+                            onValueChange = { denomDraft = it; denomStatus = null },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            placeholder = { Text("5, 10, 25, 50, 100", color = Mute) },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedContainerColor = Paper2, focusedContainerColor = PaperSurf),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text("1–8 amounts, $1–$10,000 each. Applies to every device.",
+                            color = Mute, fontSize = 11.5.sp)
+                        Spacer(Modifier.height(12.dp))
+                        ActionButton(
+                            label = if (denomSaving) "Saving…" else "Save amounts",
+                            primary = true,
+                            enabled = !denomSaving,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                scope.launch {
+                                    denomSaving = true; denomStatus = null
+                                    val cents = denomDraft.split(",").mapNotNull { centsFrom(it) }
+                                    sl.accountRepo.updateDenominations(cents)
+                                        .onSuccess {
+                                            denomOk = true
+                                            denomDraft = it.joinToString(", ") { c -> dollars(c) }
+                                            denomStatus = "Saved · ${denomDraft}"
+                                        }
+                                        .onFailure {
+                                            denomOk = false
+                                            denomStatus = (it as? ApiException)?.detail
+                                                ?: "Couldn't save: ${it.message}"
+                                        }
+                                    denomSaving = false
+                                }
+                            },
+                        )
+                        if (denomStatus != null) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(denomStatus!!, color = if (denomOk) Good else Bad,
+                                fontWeight = FontWeight.Medium, fontSize = 12.5.sp)
+                        }
+                    }
+                }
+            }
+
             // Device info
             SectionTitle("Device")
             Box(
@@ -252,6 +329,20 @@ private fun ActionButton(
             fontSize = 13.sp,
         )
     }
+}
+
+/** Cents → a clean dollar string: 500 → "5", 2500 → "25", 150 → "1.50". */
+private fun dollars(cents: Int): String {
+    val d = cents / 100.0
+    return if (d == d.toLong().toDouble()) d.toLong().toString() else String.format("%.2f", d)
+}
+
+/** One "$5" / "5" / "5.50" token → cents, or null if blank/unparseable. */
+private fun centsFrom(token: String): Int? {
+    val t = token.trim().removePrefix("$").trim()
+    if (t.isEmpty()) return null
+    val d = t.toDoubleOrNull() ?: return null
+    return Math.round(d * 100).toInt()
 }
 
 private fun normalizeUrl(s: String): String {

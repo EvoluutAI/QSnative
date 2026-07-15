@@ -34,59 +34,6 @@ $mgroups= db()->query("SELECT id, name FROM modifier_groups ORDER BY name")->fet
 
 $err = null;
 
-function handle_image_upload(?int $itemId, string $slug, string $currentUrl): ?string {
-    if (empty($_FILES['image']) || ($_FILES['image']['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
-        return null;
-    }
-    $f = $_FILES['image'];
-    if ($f['error'] !== UPLOAD_ERR_OK) {
-        throw new RuntimeException('Upload failed (code ' . $f['error'] . ')');
-    }
-    if ($f['size'] > 5 * 1024 * 1024) {
-        throw new RuntimeException('Image too large (max 5MB)');
-    }
-    $allowed = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp', 'image/gif' => 'gif'];
-    $mime = mime_content_type($f['tmp_name']) ?: $f['type'];
-    if (!isset($allowed[$mime])) {
-        throw new RuntimeException('Unsupported image type (' . htmlspecialchars($mime) . ')');
-    }
-    $ext = $allowed[$mime];
-    $dir = __DIR__ . '/uploads/items';
-    if (!is_dir($dir)) {
-        if (!@mkdir($dir, 0777, true) && !is_dir($dir)) {
-            throw new RuntimeException('Cannot create upload directory: ' . $dir);
-        }
-        @chmod($dir, 0777);
-    }
-    if (!is_writable($dir)) {
-        $perms  = substr(sprintf('%o', @fileperms($dir) ?: 0), -4);
-        $owner  = function_exists('posix_getpwuid') && @fileowner($dir) !== false
-                  ? (posix_getpwuid(fileowner($dir))['name'] ?? '?') : '?';
-        $apache = function_exists('posix_getpwuid') ? (posix_getpwuid(posix_geteuid())['name'] ?? '?') : '?';
-        throw new RuntimeException(
-            "Upload directory is not writable. Path: $dir · perms: $perms · owner: $owner · apache user: $apache. " .
-            "Fix on macOS XAMPP: `chmod 777 " . $dir . "`"
-        );
-    }
-
-    $clean = trim(strtolower(preg_replace('/[^a-z0-9]+/i', '-', $slug ?: 'item')), '-');
-    $clean = $clean ?: 'item';
-    $name  = $clean . '-' . substr(bin2hex(random_bytes(6)), 0, 8) . '.' . $ext;
-    $dest  = $dir . '/' . $name;
-    if (!@move_uploaded_file($f['tmp_name'], $dest)) {
-        $err = error_get_last();
-        $msg = $err['message'] ?? 'unknown error';
-        throw new RuntimeException("Could not save uploaded image to $dest — $msg");
-    }
-    @chmod($dest, 0644);
-
-    if ($currentUrl && str_starts_with($currentUrl, 'uploads/items/')) {
-        $old = __DIR__ . '/' . $currentUrl;
-        if (is_file($old)) @unlink($old);
-    }
-    return 'uploads/items/' . $name;
-}
-
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     require_csrf();
 
@@ -112,14 +59,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if (!$err) {
         try {
-            $newImage = handle_image_upload($id, $name, (string)($item['image_url'] ?? ''));
-            if ($newImage) {
-                $imageUrl = $newImage;
+            if (upload_present($_FILES['image'] ?? null)) {
+                $imageUrl = save_uploaded_image($_FILES['image'], 'items', $name);
+                delete_uploaded_image($item['image_url'] ?? null);
             } elseif ($clearImage) {
-                if (!empty($item['image_url']) && str_starts_with($item['image_url'], 'uploads/items/')) {
-                    $old = __DIR__ . '/' . $item['image_url'];
-                    if (is_file($old)) @unlink($old);
-                }
+                delete_uploaded_image($item['image_url'] ?? null);
                 $imageUrl = null;
             }
         } catch (Throwable $e) {

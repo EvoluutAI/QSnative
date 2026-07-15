@@ -25,6 +25,12 @@ class SessionStore(private val ctx: Context) {
         val BASE_URL  = stringPreferencesKey("base_url")
         val CURRENCY  = stringPreferencesKey("currency")
         val BUSINESS  = stringPreferencesKey("business_name")
+        val TOPUP_DENOMS = stringPreferencesKey("topup_denominations_cents")
+        val CENTS_PER_POINT = intPreferencesKey("cents_per_point")
+    }
+
+    companion object {
+        val DEFAULT_DENOMS = listOf(500, 1000, 2500, 5000, 10000)  // $5 / $10 / $25 / $50 / $100
     }
 
     val tokenFlow:    Flow<String?> = ctx.dataStore.data.map { it[K.TOKEN] }
@@ -39,12 +45,26 @@ class SessionStore(private val ctx: Context) {
     val currencyFlow: Flow<String> = ctx.dataStore.data.map { it[K.CURRENCY] ?: "USD" }
     val businessNameFlow: Flow<String> = ctx.dataStore.data.map { it[K.BUSINESS] ?: "GetQuick" }
 
+    /** Admin-configured top-up amounts (cents). Falls back to the default set until first sync. */
+    val denominationsFlow: Flow<List<Int>> = ctx.dataStore.data.map { parseDenoms(it[K.TOPUP_DENOMS]) }
+
+    /** Cents one loyalty point is worth at checkout. Defaults to 1 until the first catalog refresh. */
+    val centsPerPointFlow: Flow<Int> = ctx.dataStore.data.map { (it[K.CENTS_PER_POINT] ?: 1).coerceAtLeast(1) }
+
     suspend fun token():  String? = tokenFlow.first()
     suspend fun userId(): Int     = userIdFlow.first() ?: 0
     suspend fun userName(): String = userNameFlow.first() ?: ""
     suspend fun baseUrl(): String =
         ctx.dataStore.data.map { it[K.BASE_URL] ?: BuildConfig.DEFAULT_BASE_URL }.first()
     suspend fun currency(): String = currencyFlow.first()
+    suspend fun denominations(): List<Int> = denominationsFlow.first()
+    suspend fun centsPerPoint(): Int = centsPerPointFlow.first()
+
+    private fun parseDenoms(csv: String?): List<Int> {
+        if (csv.isNullOrBlank()) return DEFAULT_DENOMS
+        val parsed = csv.split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }.distinct().sorted()
+        return parsed.ifEmpty { DEFAULT_DENOMS }
+    }
 
     suspend fun saveSession(token: String, userId: Int, userName: String, userRole: String) {
         ctx.dataStore.edit {
@@ -59,10 +79,16 @@ class SessionStore(private val ctx: Context) {
         ctx.dataStore.edit { it[K.BASE_URL] = url }
     }
 
+    suspend fun setDenominations(cents: List<Int>) {
+        ctx.dataStore.edit { it[K.TOPUP_DENOMS] = cents.joinToString(",") }
+    }
+
     suspend fun saveServerSettings(settings: Map<String, String>) {
         ctx.dataStore.edit { prefs ->
             settings["currency"]?.let      { prefs[K.CURRENCY] = it.uppercase() }
             settings["business_name"]?.let { prefs[K.BUSINESS] = it }
+            settings["topup_denominations_cents"]?.let { prefs[K.TOPUP_DENOMS] = it }
+            settings["cents_per_point"]?.toIntOrNull()?.let { prefs[K.CENTS_PER_POINT] = it.coerceAtLeast(1) }
         }
     }
 

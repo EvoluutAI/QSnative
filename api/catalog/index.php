@@ -26,8 +26,8 @@ $items = db()->prepare("
 $items->execute($args);
 $items = $items->fetchAll();
 
-$mg  = db()->query("SELECT id, name, required, min_select, max_select, updated_at FROM modifier_groups")->fetchAll();
-$mo  = db()->query("SELECT id, group_id, name, price_delta_cents, sort_order, active, updated_at FROM modifier_options")->fetchAll();
+$mg  = db()->query("SELECT id, name, required, min_select, max_select, updated_at FROM modifier_groups ORDER BY sort_order, name")->fetchAll();
+$mo  = db()->query("SELECT id, group_id, name, price_delta_cents, sort_order, active, updated_at FROM modifier_options ORDER BY group_id, sort_order, name")->fetchAll();
 $img = db()->query("SELECT item_id, group_id, sort_order FROM item_modifier_groups")->fetchAll();
 
 // Loyalty catalogs: activities (earn) + rewards (redeem).

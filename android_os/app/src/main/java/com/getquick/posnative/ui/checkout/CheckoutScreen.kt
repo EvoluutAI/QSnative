@@ -70,8 +70,6 @@ fun CheckoutScreen(
             method = ui.method,
             changeCents = if (ui.method == PayMethod.CASH) ui.changeCents else 0,
             wristbandBalanceAfterCents = ui.wristbandBalanceAfterCents,
-            pointsAppliedCents = ui.pointsAppliedCents,
-            pointsBalanceAfter = ui.pointsBalanceAfter,
             didSync = ui.didSync,
             currency = currency,
             onDone = onCompleted,
@@ -127,7 +125,7 @@ fun CheckoutScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        ui.remainderCents.formatMoneyWithCode(currency),
+                        ui.totalCents.formatMoneyWithCode(currency),
                         color = Color.White,
                         fontSize = 38.sp,
                         fontWeight = FontWeight.Black,
@@ -140,14 +138,6 @@ fun CheckoutScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
-                    if (ui.pointsToApply > 0) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "${ui.pointsToApply} pts applied · −${ui.pointsDiscountCents.formatMoneyWithCode(currency)} " +
-                                "of ${ui.totalCents.formatMoneyWithCode(currency)}",
-                            color = Color(0xFFFCD34D), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                        )
-                    }
                 }
             }
 
@@ -164,19 +154,6 @@ fun CheckoutScreen(
                 onScanned = vm::onKeyfobScanned,
                 onRescan = vm::clearKeyfob,
             )
-
-            // Pay with points — only when a wristband with usable points is on the reader.
-            if (ui.rfidReady && ui.maxApplicablePoints > 0) {
-                Spacer(Modifier.height(12.dp))
-                PointsApplyPanel(
-                    pointsBalance = ui.pointsBalance,
-                    applied = ui.pointsToApply,
-                    valueCents = ui.pointsDiscountCents,
-                    maxValueCents = ui.maxApplicablePoints * ui.centsPerPoint,
-                    currency = currency,
-                    onToggle = vm::toggleMaxPoints,
-                )
-            }
 
             ui.error?.let {
                 Spacer(Modifier.height(10.dp))
@@ -207,51 +184,13 @@ fun CheckoutScreen(
             ) {
                 Text(
                     when {
-                        ui.processing        -> "Processing…"
-                        ui.remainderCents == 0 -> "Pay with Points · ${ui.pointsToApply} pts"
-                        ui.willRunTab        -> "Charge to Tab · ${ui.remainderCents.formatMoneyWithCode(currency)}"
-                        else                 -> "Charge Wristband · ${ui.remainderCents.formatMoneyWithCode(currency)}"
+                        ui.processing -> "Processing…"
+                        ui.willRunTab -> "Charge to Tab · ${ui.totalCents.formatMoneyWithCode(currency)}"
+                        else          -> "Charge Wristband · ${ui.totalCents.formatMoneyWithCode(currency)}"
                     },
                     color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp,
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun PointsApplyPanel(
-    pointsBalance: Int,
-    applied: Int,
-    valueCents: Int,
-    maxValueCents: Int,
-    currency: String,
-    onToggle: () -> Unit,
-) {
-    val on = applied > 0
-    Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(if (on) Color(0xFFFEF3C7) else PaperSurf)
-            .border(1.dp, if (on) Color(0xFFF59E0B) else Color(0xFFE2E8F0), RoundedCornerShape(14.dp))
-            .clickable(onClick = onToggle)
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("Pay with points", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(2.dp))
-            Text(
-                if (on) "$applied pts applied · −${valueCents.formatMoneyWithCode(currency)}"
-                else "$pointsBalance pts available · up to ${maxValueCents.formatMoneyWithCode(currency)}",
-                color = Mute, fontSize = 12.sp,
-            )
-        }
-        Box(
-            modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                .background(if (on) Bad else Good).padding(horizontal = 14.dp, vertical = 8.dp),
-        ) {
-            Text(if (on) "Remove" else "Use max", color = Color.White,
-                fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
     }
 }
@@ -363,8 +302,6 @@ private fun ReceiptScreen(
     method: PayMethod,
     changeCents: Int,
     wristbandBalanceAfterCents: Int?,
-    pointsAppliedCents: Int = 0,
-    pointsBalanceAfter: Int? = null,
     didSync: Boolean,
     currency: String,
     onDone: () -> Unit,
@@ -415,14 +352,6 @@ private fun ReceiptScreen(
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
         )
-        if (pointsAppliedCents > 0) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Points paid ${pointsAppliedCents.formatMoneyWithCode(currency)}" +
-                    (pointsBalanceAfter?.let { " · $it pts left" } ?: ""),
-                color = Color(0xFFB45309), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-            )
-        }
         Spacer(Modifier.height(8.dp))
         Text(
             if (didSync) "✓ Synced to backend" else "⏳ Saved locally · will sync next try",

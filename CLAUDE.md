@@ -72,9 +72,12 @@ The **admin panel rejects the cashier PIN** — `admin/login.php` filters to
 - **Loyalty points** live alongside the money on the same wristband: `wristband_accounts.points_balance`
   (whole integers, never cents) + an append-only **`points_ledger`** (`type ∈ (earn, redeem, spend,
   adjustment)`, signed `points_delta`, `points_after`). Customers **earn** points by doing an
-  **activity** (`activities` catalog, staff-awarded via `accounts/earn`), **redeem** them for a
-  **reward** (`rewards` catalog, `accounts/redeem`), or **spend** them like money at checkout
-  (`accounts/spend_points`, at `settings.cents_per_point`). Points and funds never mix balances.
+  **activity** (`activities` catalog, staff-awarded via `accounts/earn`) or **redeem** them for a
+  **reward** (`rewards` catalog, `accounts/redeem`). Points are **not a payment tender** — customers
+  **cannot pay for an item with points** at checkout. (The old `accounts/spend_points` "spend points
+  like money" flow is disabled — the endpoint now returns `403 points_not_spendable`; the legacy
+  `spend` ledger type and `settings.cents_per_point` remain only for historical rows.) Points and
+  funds never mix balances.
 - **Customers** (`customers`: name/email/phone/`photo_url`/`active`/`contactable`) are profiles.
   A wristband links to one via `wristband_accounts.customer_id`. **One band per customer** is enforced
   in app logic (`customers/assign` + admin `link_fob`, counting only `active=1` bands); the schema
@@ -98,8 +101,8 @@ Shared `_`-prefixed includes (denied direct HTTP access by both `.htaccess` file
 - `_uploads.php` — `save_uploaded_image($file,$subdir,$slug)` / `delete_uploaded_image()` /
   `upload_present()`. Images land in `admin/uploads/<subdir>/` (items, customers).
 - `_customers.php` — `customer_full()` / `customer_public()` / `customer_by_id()` / `bool_flag()`.
-- `_settings.php` — `topup_denominations()` / `set_topup_denominations()` / `tab_limit_cents()`
-  over the `settings` k/v table.
+- `_settings.php` — `topup_denominations()` / `set_topup_denominations()` / `tab_limit_cents()` /
+  `cents_per_point()` over the `settings` k/v table.
 
 Auth is a bearer token (`auth_tokens` table, 30-day TTL, hex random), **per-server** — switching
 the app to a different backend requires a fresh sign-in or catalog calls 401. `require_auth(['admin'])`
@@ -115,16 +118,51 @@ Endpoints:
   object + `outstanding_cents` + `points_balance`; `ledger` also returns `total_entries` and honours `?limit=`.
   `topup` accepts any positive amount (denominations are just the app's quick buttons).
   `void` (manager/admin) reverses a charge by `ledger_id`, crediting the band back.
-- `accounts/{earn,redeem,spend_points}` — loyalty points. `earn` awards an `activities` row's
+- `accounts/{earn,redeem}` — loyalty points. `earn` awards an `activities` row's
   `points_value` (staff-initiated); `redeem` spends points on a `rewards` row (declines
-  `insufficient_points`); `spend_points` applies points like money to a sale, idempotent by
-  `transaction_id`, returning `value_cents = points * cents_per_point`. All write append-only
-  `points_ledger` rows and are any-staff auth.
+  `insufficient_points`). Both write append-only `points_ledger` rows and are any-staff auth.
+  `accounts/spend_points` is **disabled** (returns `403 points_not_spendable`) — points are not a
+  payment tender.
 - `customers/{enroll,update}` — multipart (photo). `customers/` (GET list, `id/name/phone/has_band`,
   for the app's "Assign to Customer" picker) and `customers/assign` (POST `{keyfob, customer_id}` —
   link an EXISTING customer to a band; mirrors `link_fob` + the **one-band rule**, declines
   `band_taken` / `customer_already_has_band`). `settings/update` (manager/admin) — edits
   `topup_denominations_cents`.
+
+## Admin console (`admin/`)
+
+Server-rendered PHP. Shares `_config.php` + the MySQL DB with `api/` and reuses its
+`_customers.php`/`_settings.php`/`_uploads.php` helpers via `admin/_admin_bootstrap.php`, which also
+provides `h()`, `fmt_money()`, `csrf_token()`/`require_csrf()`, `flash()`,
+`require_admin(['manager','admin'])`, `layout_head()`/`layout_foot()`, and the nav. Every page calls
+`require_admin()` (manager/admin only — cashiers can't reach the panel). One CSS + one JS bundle per page
+(`admin/assets/admin.{css,js}`); page-specific styles/scripts are inlined.
+
+**Edit safeguards (every mutating form on customers/wristbands/profile uses these — in `admin.js`).**
+Bands are issued by *tapping*, never typed, so the admin never asks for a keyfob.
+- **Dirty-highlight** — a `form.js-edit` amber-highlights any control whose value changed, tracked via
+  `form.elements` so it also covers the detached row-edit forms (inputs in sibling cells linked by the
+  `form=` attribute).
+- **Confirm dialog** — a `form.js-confirm` with `data-confirm-msg="…"` intercepts submit and shows
+  `adminConfirm()` (a styled Confirm/Cancel modal; `window.adminConfirm` returns a Promise). Non-`js-edit`
+  confirm forms (toggle/link/remove) always prompt; `js-edit` ones prompt only when actually dirty.
+  `form.submit()` bypasses the handler, so confirming never loops. (The older native `[data-confirm]` →
+  `window.confirm()` still guards the catalog delete buttons.)
+- **Clickable rows** — `<tr data-href="…">` navigates on click, ignoring inner links/buttons.
+
+**Pages.** The standalone **Wristbands page was merged into Customers** (it was a near-duplicate roster).
+Band-account admin now lives in the Customers area: `customers.php` — add-a-customer form + an **instructions
+panel** (issue a band by tapping), a **click-through** customer list, an **"Unassigned wristbands"** section
+(bands with no profile, `#unassigned`), and a per-band drill-down at `customers.php?band=<keyfob>`. `customer.php?id=`
+— the profile: editable name/email/phone (highlight+confirm), active/contactable toggles, a **one-band** panel
+(link/Remove a spare band), and an **inline band admin** below the grid for each linked band. The shared
+per-band panel (`_band_detail.php`) renders the **balance/points adjust form** (audited `adjustment` → the
+ledgers) + active toggle + the full **money + points ledger**; it's `include`d by both `customer.php` (assigned
+bands, hidden `back_id`) and the `?band=` drill-down (unassigned bands, hidden `back_band`). All band mutations
+POST to `customers.php` (`adjust_band`/`toggle_band`, plus the existing `update`/`toggle_*`/`link_fob`/`unlink_fob`)
+and redirect back via `back_id`/`back_band`. `activities.php`/`rewards.php` — loyalty catalogs. `settings.php` —
+business k/v incl. `cents_per_point` + `tab_limit_cents` + a top-up-denominations editor. Plus
+`items.php`/`categories.php`/`modifiers.php` (menu) and `users.php` (staff).
 
 ## Android client
 
@@ -141,22 +179,26 @@ in a ServiceLocator in `App.kt` — no DI framework. NFC reader-mode is in `nfc/
 Key flows:
 - **Top-up screen** (`ui/topup/`) — tap a wristband → shows money balance (or **Outstanding**, red)
   **and points balance** + activity (last 10, "See more"). A four-way **`BandMode`** toggle
-  (`Add Credit / Charge / Earn Points / Redeem`): Add Credit tops up, Charge debits, **Earn** awards
-  a picked activity's points, **Redeem** spends points on a reward (affordable ones only). Amount via
+  (labelled `Add Credit / Charge / Add Points / Redeem Points`; enum values `ADD_CREDIT / CHARGE /
+  EARN / REDEEM`): Add Credit tops up, Charge debits, **Add Points** (EARN) awards a picked activity's
+  points, **Redeem Points** (REDEEM) spends points on a reward (affordable ones only). Amount via
   denomination buttons **or** a custom-amount bar. Managers can **Void** a charge from the activity
   list. An unassigned band shows two options: **Assign to Customer** (searchable picker of existing
   customers from `customers/`, ones that already hold a band are disabled → `customers/assign`) or
   **Enroll customer** (create new → `enroll/{keyfob}` screen).
-- **Checkout** (`ui/checkout/`) — Cash or **RFID wristband** only (a short balance runs a tab). When
-  the tapped wristband has points, a **Pay with points** panel applies them as a tender (`Use max`):
-  points are spent first (`spend_points`), the band is charged the remainder, and a mixed sale records
-  as `payment_type = 'split'`. **Known v1 gap:** if the remainder charge declines after points were
-  spent, there is no auto-reversal (the client pre-validates to avoid it).
+- **Checkout** (`ui/checkout/`) — Cash or **RFID wristband** only (a short balance runs a tab). The
+  band is charged the **full sale total** (`accounts/charge`, `payment_type = 'rfid'`); a short balance
+  runs a tab up to `settings.tab_limit_cents`. **Points are not a tender here** — there is no "pay with
+  points" panel; customers redeem points for rewards on the Top-up screen instead.
 - **Enrollment** (`ui/enroll/`) — CameraX face photo → `customers/enroll`.
 - **Park a ticket** (`ui/pos/`) — band-driven: tap the customer's band; if unregistered, prompt
-  to enroll first, then the ticket auto-parks. Tickets carry `keyfob` and are **local-only**
-  (no server table yet). `AppDb` is **version 3**, `fallbackToDestructiveMigration()` — a version
-  bump wipes local parked tickets.
+  to enroll first, then the ticket auto-parks. Tickets carry `keyfob` and are **local-only** — a
+  Room `tickets`/`ticket_lines` pair with **no server table and no `/api` route**, so they don't
+  sync across devices or show in the admin. `AppDb` is **version 4**, `fallbackToDestructiveMigration()`
+  — a version bump wipes local parked tickets (v4 added the `activities`/`rewards` catalog entities).
+
+After any tap action the **success screen** shows the new money/points balance and offers **Continue
+to profile** (re-loads this band's view, refreshed) / **Another wristband** / **Done**.
 
 The server URL is overridable at runtime (Settings cog on the login screen), which beats editing
 `DEFAULT_BASE_URL` in `app/build.gradle.kts`. That constant is a stale LAN IP (`192.168.108.215`,

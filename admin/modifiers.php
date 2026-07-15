@@ -59,7 +59,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Location: modifiers.php'); exit;
 }
 
-$groups = db()->query("SELECT * FROM modifier_groups ORDER BY name")->fetchAll();
+$groups = db()->query("SELECT * FROM modifier_groups ORDER BY sort_order, name")->fetchAll();
 $opts   = db()->query("SELECT * FROM modifier_options ORDER BY group_id, sort_order, name")->fetchAll();
 $optsByGroup = [];
 foreach ($opts as $o) $optsByGroup[(int)$o['group_id']][] = $o;
@@ -106,11 +106,18 @@ layout_head('Modifiers');
     <div class="empty__title">No modifier groups yet</div>
     <p>Create a group above to start organizing options.</p>
   </div>
+<?php else: ?>
+  <div class="drag-hint" style="margin-bottom:14px">
+    <span class="drag-hint__icon">⋮⋮</span>
+    Drag a group by its handle to reorder the groups, or drag an option row within a group. Changes save automatically.
+  </div>
 <?php endif; ?>
 
+<div class="mgroups" data-reorder-sections="modifier_groups_reorder.php" data-csrf="<?= h(csrf_token()) ?>">
 <?php foreach ($groups as $g): $gid = (int)$g['id']; ?>
-<section class="mgroup reveal reveal--2">
+<section class="mgroup reveal reveal--2" data-section-id="<?= $gid ?>">
   <div class="mgroup__head">
+    <span class="drag-handle" aria-label="Drag to reorder group"></span>
     <span class="formsection__no">№<?= str_pad((string)$gid, 2, '0', STR_PAD_LEFT) ?></span>
     <form method="post" id="g-edit-<?= $gid ?>" style="display:contents">
       <input type="hidden" name="csrf" value="<?= h(csrf_token()) ?>">
@@ -142,8 +149,9 @@ layout_head('Modifiers');
     </form>
   </div>
 
-  <table class="t">
+  <table class="t" data-reorder="modifier_options_reorder.php" data-csrf="<?= h(csrf_token()) ?>" data-context="group_id=<?= $gid ?>">
     <thead><tr>
+      <th style="width:36px"></th>
       <th>Option</th>
       <th class="right">Price Δ · <?= h(currency_code()) ?></th>
       <th>Sort</th>
@@ -151,12 +159,13 @@ layout_head('Modifiers');
     </tr></thead>
     <tbody>
     <?php foreach (($optsByGroup[$gid] ?? []) as $o): $oid = (int)$o['id']; ?>
-      <tr>
+      <tr class="drag-row" data-id="<?= $oid ?>">
         <form id="o-edit-<?= $oid ?>" method="post">
           <input type="hidden" name="csrf" value="<?= h(csrf_token()) ?>">
           <input type="hidden" name="action" value="opt_update">
           <input type="hidden" name="id" value="<?= $oid ?>">
         </form>
+        <td><span class="drag-handle" aria-label="Drag to reorder"></span></td>
         <td>
           <input type="text" name="name" value="<?= h($o['name']) ?>" required form="o-edit-<?= $oid ?>"
                  style="background:transparent;border-color:transparent;box-shadow:none;padding:8px 10px">
@@ -190,6 +199,7 @@ layout_head('Modifiers');
           <input type="hidden" name="action" value="opt_add">
           <input type="hidden" name="group_id" value="<?= $gid ?>">
         </form>
+        <td></td>
         <td><input type="text" name="name" placeholder="+ New option…" required form="o-add-<?= $gid ?>"></td>
         <td class="right">
           <input type="number" step="0.01" name="price_delta" value="0" form="o-add-<?= $gid ?>" style="width:120px;text-align:right">
@@ -203,5 +213,6 @@ layout_head('Modifiers');
   </table>
 </section>
 <?php endforeach; ?>
+</div>
 
 <?php layout_foot();

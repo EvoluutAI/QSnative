@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS users (
   pin_hash        CHAR(60)        NOT NULL,                 -- bcrypt
   role            ENUM('cashier','manager','admin') NOT NULL DEFAULT 'cashier',
   active          TINYINT(1)      NOT NULL DEFAULT 1,
+  sort_order      INT             NOT NULL DEFAULT 0,        -- staff can drag-reorder the roster
   created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -97,6 +98,7 @@ CREATE TABLE IF NOT EXISTS modifier_groups (
   required        TINYINT(1)      NOT NULL DEFAULT 0,
   min_select      INT UNSIGNED    NOT NULL DEFAULT 0,
   max_select      INT UNSIGNED    NOT NULL DEFAULT 1,
+  sort_order      INT             NOT NULL DEFAULT 0,        -- staff can drag-reorder the groups
   updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -135,6 +137,7 @@ CREATE TABLE IF NOT EXISTS customers (
   photo_url       VARCHAR(255)    NULL,                  -- relative: uploads/customers/<file>
   active          TINYINT(1)      NOT NULL DEFAULT 1,
   contactable     TINYINT(1)      NOT NULL DEFAULT 1,    -- opted in to event updates / broadcasts
+  sort_order      INT             NOT NULL DEFAULT 0,    -- staff can drag-reorder the roster
   created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),

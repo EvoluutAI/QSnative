@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS wristband_accounts (
   balance_cents INT           NOT NULL DEFAULT 0,     -- signed; stored value (money)
   points_balance INT          NOT NULL DEFAULT 0,     -- loyalty points; whole integers, never cents
   active        TINYINT(1)    NOT NULL DEFAULT 1,
+  sort_order    INT           NOT NULL DEFAULT 0,     -- staff can drag-reorder the roster
   created_at    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),

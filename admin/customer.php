@@ -10,13 +10,17 @@ if (!$cust) {
     header('Location: customers.php'); exit;
 }
 
-// The customer's active wristband (one-band rule → at most one).
-$bandStmt = db()->prepare("SELECT keyfob, balance_cents, points_balance, active
-    FROM wristband_accounts WHERE customer_id = ? AND active = 1 ORDER BY keyfob LIMIT 1");
+// All of the customer's wristbands (active first). The one-band rule caps ACTIVE
+// bands at one, but deactivated bands can linger — show them all so none get
+// stranded now that the standalone Wristbands page is gone.
+$bandStmt = db()->prepare("SELECT id, keyfob, customer_id, holder_name, balance_cents, points_balance, active
+    FROM wristband_accounts WHERE customer_id = ? ORDER BY active DESC, keyfob");
 $bandStmt->execute([$id]);
-$band = $bandStmt->fetch();
+$bands = $bandStmt->fetchAll();
+$band  = null;
+foreach ($bands as $b) { if ((int)$b['active'] === 1) { $band = $b; break; } }
 
-// Spare bands to link (unassigned + active) — only needed when they hold none.
+// Spare bands to link (unassigned + active) — only needed when they hold none active.
 $spares = $band ? [] : db()->query("SELECT keyfob, balance_cents FROM wristband_accounts
     WHERE customer_id IS NULL AND active = 1 ORDER BY keyfob")->fetchAll();
 
@@ -118,7 +122,7 @@ layout_head('Customer · ' . $cust['name']);
           </div>
           <div class="muted" style="font-size:13px;margin-bottom:16px">
             Balance <?= fmt_money((int)$band['balance_cents']) ?> · <?= (int)$band['points_balance'] ?> pts
-            · <a href="wristbands.php?keyfob=<?= h($band['keyfob']) ?>">view history</a>
+            · <a href="#band-history">adjust &amp; history &darr;</a>
           </div>
           <form method="post" action="customers.php" class="js-confirm"
                 data-confirm-msg="Remove wristband <?= h($band['keyfob']) ?> from <?= h($cust['name']) ?>? Its balance and points are kept.">
@@ -160,5 +164,20 @@ layout_head('Customer · ' . $cust['name']);
 
   </div>
 </div>
+
+<?php if ($bands): ?>
+  <?php foreach ($bands as $i => $b): ?>
+    <section class="section reveal reveal--4" <?= $i === 0 ? 'id="band-history"' : '' ?> style="margin-top:22px">
+      <div class="section__head">
+        <h2 class="section__title">Wristband <?= h($b['keyfob']) ?> — balance, points &amp; history</h2>
+        <span class="section__no">
+          <?= (int)$b['active'] === 1 ? 'Active band' : 'Deactivated band' ?> · adjust with a reason; every change is logged
+        </span>
+      </div>
+      <?php $band = $b; $backHidden = '<input type="hidden" name="back_id" value="' . $id . '">';
+            include __DIR__ . '/_band_detail.php'; ?>
+    </section>
+  <?php endforeach; ?>
+<?php endif; ?>
 
 <?php layout_foot();

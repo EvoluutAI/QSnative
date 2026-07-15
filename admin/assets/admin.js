@@ -197,7 +197,7 @@
   document.querySelectorAll('tr[data-href]').forEach((tr) => {
     tr.style.cursor = 'pointer';
     tr.addEventListener('click', (e) => {
-      if (e.target.closest('a, button, input, select, label')) return;
+      if (e.target.closest('a, button, input, select, label, .drag-handle')) return;
       window.location.href = tr.dataset.href;
     });
   });
@@ -352,6 +352,73 @@
     const tbody = table.querySelector('tbody');
     attachDragRow(newRow, tbody, table.dataset.reorder, table.dataset.csrf, table.dataset.context || '');
   }
+
+  /* ===== DRAG & DROP REORDER (whole sections, e.g. modifier groups) =====
+     A section is a big block containing its own inputs, so ONLY its handle
+     initiates the drag — unlike rows, the whole block is not draggable. */
+  let _dragSection = null;
+
+  function attachDragSection(section, container, endpoint, csrf) {
+    if (section.dataset.dragWired) return;
+    section.dataset.dragWired = '1';
+    const handle = section.querySelector('.drag-handle');
+    if (!handle) return;
+    handle.draggable = true;
+
+    handle.addEventListener('dragstart', (e) => {
+      _dragSection = section;
+      section.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', section.dataset.sectionId); } catch {}
+    });
+    handle.addEventListener('dragend', () => {
+      section.classList.remove('dragging');
+      container.querySelectorAll('.drop-above, .drop-below').forEach((s) => s.classList.remove('drop-above', 'drop-below'));
+      _dragSection = null;
+    });
+    section.addEventListener('dragover', (e) => {
+      if (!_dragSection || _dragSection === section) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const rect = section.getBoundingClientRect();
+      const isAbove = (e.clientY - rect.top) < rect.height / 2;
+      container.querySelectorAll('.drop-above, .drop-below').forEach((s) => s.classList.remove('drop-above', 'drop-below'));
+      section.classList.add(isAbove ? 'drop-above' : 'drop-below');
+    });
+    section.addEventListener('drop', (e) => {
+      if (!_dragSection || _dragSection === section) return;
+      e.preventDefault();
+      const rect = section.getBoundingClientRect();
+      const isAbove = (e.clientY - rect.top) < rect.height / 2;
+      if (isAbove) container.insertBefore(_dragSection, section);
+      else container.insertBefore(_dragSection, section.nextSibling);
+
+      const order = Array.from(container.querySelectorAll('[data-section-id]')).map((s) => parseInt(s.dataset.sectionId, 10));
+
+      const fd = new FormData();
+      fd.append('csrf', csrf);
+      order.forEach((id, i) => fd.append(`order[${i}]`, id));
+
+      fetch(endpoint, { method: 'POST', body: fd, credentials: 'same-origin' })
+        .then((r) => r.json())
+        .then((data) => {
+          if (data && data.ok) toast('Order saved');
+          else toast((data && data.error) || 'Save failed', true);
+        })
+        .catch(() => toast('Network error', true));
+    });
+  }
+
+  function initSectionReorder(scope) {
+    (scope || document).querySelectorAll('[data-reorder-sections]').forEach((container) => {
+      const endpoint = container.dataset.reorderSections;
+      const csrf = container.dataset.csrf;
+      Array.from(container.children).filter((c) => c.hasAttribute('data-section-id')).forEach((section) => {
+        attachDragSection(section, container, endpoint, csrf);
+      });
+    });
+  }
+  initSectionReorder();
 
   /* ===== MODAL (right slide-in) =============================
      The modal's close button (X) is the ONLY way to close it.

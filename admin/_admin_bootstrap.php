@@ -30,6 +30,16 @@ function db(): PDO {
 // ---------- Helpers ----------
 function h(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); }
 function fmt_money(int $cents): string { return '$' . number_format($cents / 100, 2); }
+function dollars_to_cents(string $s): int {
+    $s = trim(str_replace([',', '$'], '', $s));
+    return (int) round(((float)$s) * 100);
+}
+function band_by_keyfob(string $keyfob): ?array {
+    $stmt = db()->prepare("SELECT id, keyfob, customer_id, holder_name, balance_cents, points_balance, active
+                           FROM wristband_accounts WHERE keyfob = ?");
+    $stmt->execute([$keyfob]);
+    return $stmt->fetch() ?: null;
+}
 function fmt_money_parts(int $cents): array {
     $whole = intdiv($cents, 100);
     $frac  = abs($cents % 100);
@@ -146,9 +156,8 @@ function layout_head(string $title, bool $chrome = true): void {
     <a href="items.php"      class="subnav__link <?= str_starts_with($self,'item')?'is-active':'' ?>">Items</a>
     <a href="categories.php" class="subnav__link <?= str_starts_with($self,'categor')?'is-active':'' ?>">Categories</a>
     <a href="modifiers.php"  class="subnav__link <?= str_starts_with($self,'modifier')?'is-active':'' ?>">Modifiers</a>
-    <a href="wristbands.php" class="subnav__link <?= str_starts_with($self,'wristband')?'is-active':'' ?>">Wristbands</a>
     <a href="activities.php" class="subnav__link <?= str_starts_with($self,'activit')?'is-active':'' ?>">Activities</a>
-    <a href="rewards.php"    class="subnav__link <?= str_starts_with($self,'reward')?'is-active':'' ?>">Rewards</a>
+    <a href="rewards.php"    class="subnav__link <?= str_starts_with($self,'reward')?'is-active':'' ?>">Redeem Points</a>
     <a href="customers.php"  class="subnav__link <?= str_starts_with($self,'customer')?'is-active':'' ?>">Customers</a>
     <a href="users.php"      class="subnav__link <?= $self==='users.php'?'is-active':'' ?>">Staff</a>
     <a href="settings.php"   class="subnav__link <?= $self==='settings.php'?'is-active':'' ?>">Settings</a>

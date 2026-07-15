@@ -86,8 +86,9 @@ layout_head('Activities');
       <p>Add one above so staff can award points for it.</p>
     </div>
   <?php else: ?>
-  <table class="t">
+  <table class="t" data-reorder="activities_reorder.php" data-csrf="<?= h(csrf_token()) ?>">
     <thead><tr>
+      <th style="width:40px"></th>
       <th>Name</th>
       <th style="width:120px">Points</th>
       <th style="width:90px">Sort</th>
@@ -97,12 +98,13 @@ layout_head('Activities');
     </tr></thead>
     <tbody>
     <?php foreach ($acts as $a): $aid = (int)$a['id']; ?>
-      <tr>
+      <tr class="drag-row" data-id="<?= $aid ?>">
         <form method="post" id="act-edit-<?= $aid ?>">
           <input type="hidden" name="csrf" value="<?= h(csrf_token()) ?>">
           <input type="hidden" name="action" value="update">
           <input type="hidden" name="id" value="<?= $aid ?>">
         </form>
+        <td><span class="drag-handle" aria-label="Drag to reorder"></span></td>
         <td>
           <input type="text" name="name" value="<?= h($a['name']) ?>" required form="act-edit-<?= $aid ?>"
                  style="font-weight:600;font-size:14.5px;background:transparent;border-color:transparent;box-shadow:none;padding:8px 10px;min-width:180px">
@@ -141,6 +143,10 @@ layout_head('Activities');
     <?php endforeach; ?>
     </tbody>
   </table>
+  <div class="drag-hint">
+    <span class="drag-hint__icon">⋮⋮</span>
+    Drag any row by the handle to reorder activities. Changes save automatically.
+  </div>
   <?php endif; ?>
 </section>
 

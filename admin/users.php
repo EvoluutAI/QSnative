@@ -50,7 +50,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Location: users.php'); exit;
 }
 
-$users = db()->query("SELECT id, name, role, active FROM users ORDER BY active DESC, name")->fetchAll();
+$users = db()->query("SELECT id, name, role, active FROM users ORDER BY sort_order, active DESC, name")->fetchAll();
 $me_id = (int)($_SESSION['admin_user_id'] ?? 0);
 
 layout_head('Staff');
@@ -101,8 +101,9 @@ layout_head('Staff');
 </section>
 
 <section class="section reveal reveal--2" style="padding:0">
-  <table class="t">
+  <table class="t" data-reorder="users_reorder.php" data-csrf="<?= h(csrf_token()) ?>">
     <thead><tr>
+      <th style="width:40px"></th>
       <th>Name</th>
       <th>Role</th>
       <th class="center">Active</th>
@@ -111,12 +112,13 @@ layout_head('Staff');
     </tr></thead>
     <tbody>
     <?php foreach ($users as $u): $uid = (int)$u['id']; $is_me = $uid === $me_id; ?>
-      <tr>
+      <tr class="drag-row" data-id="<?= $uid ?>">
         <form id="u-edit-<?= $uid ?>" method="post">
           <input type="hidden" name="csrf" value="<?= h(csrf_token()) ?>">
           <input type="hidden" name="action" value="update">
           <input type="hidden" name="id" value="<?= $uid ?>">
         </form>
+        <td><span class="drag-handle" aria-label="Drag to reorder"></span></td>
         <td>
           <div style="display:flex;align-items:center;gap:10px">
             <span class="who__avatar" style="width:34px;height:34px;font-size:13px;flex-shrink:0"><?= h(initials($u['name'])) ?></span>
@@ -160,6 +162,10 @@ layout_head('Staff');
     <?php endforeach; ?>
     </tbody>
   </table>
+  <div class="drag-hint">
+    <span class="drag-hint__icon">⋮⋮</span>
+    Drag any row by the handle to reorder staff. Changes save automatically.
+  </div>
 </section>
 
 <?php layout_foot();

@@ -400,6 +400,20 @@ class TopUpVm(
         }
     }
 
+    /** Dismiss the success panel and return to this wristband's profile view, refreshed. */
+    fun continueOnProfile() {
+        val keyfob = _ui.value.keyfob ?: return
+        _ui.update {
+            it.copy(
+                newBalanceCents = null, newPointsBalance = null,
+                lastAddedCents = 0, lastPointsDelta = 0, lastPointsLabel = "",
+                selectedActivityId = null, selectedRewardId = null,
+                error = null,
+            )
+        }
+        reload(keyfob)   // pull the updated balance / points / activity
+    }
+
     /** Clear everything to top up a different wristband (keep the loyalty catalogs). */
     fun reset() = _ui.update { TopUpUi(activities = it.activities, rewards = it.rewards) }
 

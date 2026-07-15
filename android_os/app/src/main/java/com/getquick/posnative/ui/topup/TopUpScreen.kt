@@ -147,6 +147,7 @@ fun TopUpScreen(
                     pointsLabel = ui.lastPointsLabel,
                     keyfob = ui.keyfob ?: "",
                     currency = currency,
+                    onProfile = vm::continueOnProfile,
                     onAnother = vm::reset,
                     onDone = onBack,
                 )
@@ -461,6 +462,7 @@ private fun SuccessPanel(
     pointsLabel: String,
     keyfob: String,
     currency: String,
+    onProfile: () -> Unit,
     onAnother: () -> Unit,
     onDone: () -> Unit,
 ) {
@@ -499,13 +501,19 @@ private fun SuccessPanel(
 
         Spacer(Modifier.weight(1f))
         Box(
+            modifier = Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(14.dp))
+                .background(Primary).clickable(onClick = onProfile),
+            contentAlignment = Alignment.Center,
+        ) { Text("Continue to profile", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+        Spacer(Modifier.height(10.dp))
+        Box(
             modifier = Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(14.dp))
                 .background(PrimaryWash).clickable(onClick = onAnother),
             contentAlignment = Alignment.Center,
         ) { Text("Another wristband", color = Primary, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
         Spacer(Modifier.height(10.dp))
         Box(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp).height(56.dp)
+            modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp).height(52.dp)
                 .clip(RoundedCornerShape(14.dp)).background(Ink).clickable(onClick = onDone),
             contentAlignment = Alignment.Center,
         ) { Text("Done", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
@@ -524,7 +532,7 @@ private fun TopUpControls(ui: TopUpUi, vm: TopUpVm, currency: String, denominati
     }
 
     Spacer(Modifier.height(18.dp))
-    // Mode toggle — money (add / charge) on top, points (earn / redeem) below.
+    // Mode toggle — money (add / charge) on top, points (add / redeem) below.
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFE7EDF3)).padding(4.dp),
     ) {
@@ -538,10 +546,10 @@ private fun TopUpControls(ui: TopUpUi, vm: TopUpVm, currency: String, denominati
         }
         Spacer(Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            ModeTab("Earn Points", selected = mode == BandMode.EARN, accent = Good, modifier = Modifier.weight(1f)) {
+            ModeTab("Add Points", selected = mode == BandMode.EARN, accent = Good, modifier = Modifier.weight(1f)) {
                 vm.setMode(BandMode.EARN)
             }
-            ModeTab("Redeem", selected = mode == BandMode.REDEEM, accent = Primary, modifier = Modifier.weight(1f)) {
+            ModeTab("Redeem Points", selected = mode == BandMode.REDEEM, accent = Primary, modifier = Modifier.weight(1f)) {
                 vm.setMode(BandMode.REDEEM)
             }
         }

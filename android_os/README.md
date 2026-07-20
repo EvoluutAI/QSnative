@@ -1,4 +1,4 @@
-# GetQuick POS — Android
+#  GetQuick POS — Android
 
 Phone-first MVP for the GetQuick Native POS, built with Kotlin + Jetpack Compose.
 Talks to the PHP backend running on XAMPP.

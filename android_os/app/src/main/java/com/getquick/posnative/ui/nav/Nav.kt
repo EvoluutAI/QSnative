@@ -14,6 +14,7 @@ import com.getquick.posnative.ui.checkout.CheckoutScreen
 import com.getquick.posnative.ui.enroll.EnrollScreen
 import com.getquick.posnative.ui.history.HistoryScreen
 import com.getquick.posnative.ui.login.LoginScreen
+import com.getquick.posnative.ui.park.ParkScreen
 import com.getquick.posnative.ui.pos.PosScreen
 import com.getquick.posnative.ui.settings.SettingsScreen
 import com.getquick.posnative.ui.splash.SplashScreen
@@ -28,10 +29,13 @@ object Routes {
     const val SETTINGS = "settings"
     const val HISTORY  = "history"
     const val TICKETS  = "tickets"
-    const val TOPUP    = "topup"
-    const val ENROLL   = "enroll/{keyfob}"
+    const val PARK     = "park"
+    const val TOPUP    = "topup"                        // no-arg navigate target (tap-to-scan)
+    const val TOPUP_ROUTE = "topup?tagUid={tagUid}"     // pattern; tagUid preloads a tag's ledger
+    const val ENROLL   = "enroll/{tagUid}"
 
-    fun enroll(keyfob: String) = "enroll/$keyfob"
+    fun enroll(tagUid: String) = "enroll/$tagUid"
+    fun topup(tagUid: String) = "topup?tagUid=$tagUid"
 }
 
 @Composable
@@ -61,14 +65,9 @@ fun AppNav() {
         }
 
         composable(Routes.POS) { entry ->
-            // Set by the enroll screen when a band is registered from the park flow,
-            // so POS parks the ticket for the freshly-enrolled customer.
-            val enrolledKeyfob by entry.savedStateHandle
-                .getStateFlow<String?>(KEY_ENROLLED, null)
-                .collectAsStateWithLifecycle()
-
             PosScreen(
                 onCheckout     = { if (entry.resumed) nav.navigate(Routes.CHECKOUT) },
+                onPark         = { if (entry.resumed) nav.navigate(Routes.PARK) },
                 onOpenSettings = { if (entry.resumed) nav.navigate(Routes.SETTINGS) },
                 onOpenHistory  = { if (entry.resumed) nav.navigate(Routes.HISTORY) },
                 onOpenTickets  = { if (entry.resumed) nav.navigate(Routes.TICKETS) },
@@ -76,18 +75,32 @@ fun AppNav() {
                 onSignedOut    = {
                     nav.navigate(Routes.LOGIN) { popUpTo(Routes.POS) { inclusive = true } }
                 },
-                onEnroll       = { keyfob -> if (entry.resumed) nav.navigate(Routes.enroll(keyfob)) },
-                enrolledKeyfob = enrolledKeyfob,
-                onEnrolledHandled = { entry.savedStateHandle[KEY_ENROLLED] = null },
             )
         }
 
         composable(Routes.CHECKOUT) { entry ->
+            // Set by the enroll screen on its way out, so checkout reloads the freshly-bound tag.
+            val enrolledTagUid by entry.savedStateHandle
+                .getStateFlow<String?>(KEY_ENROLLED, null)
+                .collectAsStateWithLifecycle()
+
             CheckoutScreen(
                 onCancel = { if (entry.resumed) nav.popBackStack() },
                 onCompleted = {
                     nav.navigate(Routes.POS) { popUpTo(Routes.POS) { inclusive = true } }
                 },
+                onEnroll = { tagUid -> if (entry.resumed) nav.navigate(Routes.enroll(tagUid)) },
+                enrolledTagUid = enrolledTagUid,
+                onEnrolledHandled = { entry.savedStateHandle[KEY_ENROLLED] = null },
+            )
+        }
+
+        composable(Routes.PARK) { entry ->
+            // Both paths return to the existing POS. On success the cart is already cleared
+            // (ParkVm signals PosVm via ParkResultBridge); on cancel the cart stays intact.
+            ParkScreen(
+                onDone   = { if (entry.resumed) nav.popBackStack() },
+                onCancel = { if (entry.resumed) nav.popBackStack() },
             )
         }
 
@@ -102,36 +115,42 @@ fun AppNav() {
         composable(Routes.TICKETS) { entry ->
             TicketsScreen(
                 onBack = { if (entry.resumed) nav.popBackStack() },
-                onResumed = {
-                    nav.navigate(Routes.POS) { popUpTo(Routes.POS) { inclusive = true } }
-                },
+                // Open the tag's itemized ledger (reuses the Top-up view); settle = Add Credit.
+                onOpenTicket = { tagUid -> if (entry.resumed) nav.navigate(Routes.topup(tagUid)) },
             )
         }
 
-        composable(Routes.TOPUP) { entry ->
-            // Set by the enroll screen on its way out, so top-up reloads the freshly-bound wristband.
-            val enrolledKeyfob by entry.savedStateHandle
+        composable(
+            Routes.TOPUP_ROUTE,
+            arguments = listOf(navArgument("tagUid") {
+                type = NavType.StringType; nullable = true; defaultValue = null
+            }),
+        ) { entry ->
+            // Set by the enroll screen on its way out, so top-up reloads the freshly-bound tag.
+            val enrolledTagUid by entry.savedStateHandle
                 .getStateFlow<String?>(KEY_ENROLLED, null)
                 .collectAsStateWithLifecycle()
 
             TopUpScreen(
                 onBack = { if (entry.resumed) nav.popBackStack() },
-                onEnroll = { keyfob -> if (entry.resumed) nav.navigate(Routes.enroll(keyfob)) },
-                enrolledKeyfob = enrolledKeyfob,
+                onEnroll = { tagUid -> if (entry.resumed) nav.navigate(Routes.enroll(tagUid)) },
+                enrolledTagUid = enrolledTagUid,
                 onEnrolledHandled = { entry.savedStateHandle[KEY_ENROLLED] = null },
+                // When opened from an Open Ticket, jump straight to that tag's ledger.
+                preloadTagUid = entry.arguments?.getString("tagUid"),
             )
         }
 
         composable(
             Routes.ENROLL,
-            arguments = listOf(navArgument("keyfob") { type = NavType.StringType }),
+            arguments = listOf(navArgument("tagUid") { type = NavType.StringType }),
         ) { entry ->
-            val keyfob = entry.arguments?.getString("keyfob").orEmpty()
+            val tagUid = entry.arguments?.getString("tagUid").orEmpty()
             EnrollScreen(
-                keyfob = keyfob,
+                tagUid = tagUid,
                 onBack = { if (entry.resumed) nav.popBackStack() },
                 onEnrolled = {
-                    nav.previousBackStackEntry?.savedStateHandle?.set(KEY_ENROLLED, keyfob)
+                    nav.previousBackStackEntry?.savedStateHandle?.set(KEY_ENROLLED, tagUid)
                     nav.popBackStack()
                 },
             )
@@ -139,7 +158,7 @@ fun AppNav() {
     }
 }
 
-private const val KEY_ENROLLED = "enrolled_keyfob"
+private const val KEY_ENROLLED = "enrolled_tag_uid"
 
 /**
  * True only while this destination is the current, fully-resumed one. Guarding nav

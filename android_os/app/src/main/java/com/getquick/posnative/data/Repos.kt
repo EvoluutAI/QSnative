@@ -15,12 +15,8 @@ import com.getquick.posnative.db.RewardEntity
 import com.getquick.posnative.db.SaleDao
 import com.getquick.posnative.db.SaleEntity
 import com.getquick.posnative.db.SaleLineEntity
-import com.getquick.posnative.db.TicketDao
-import com.getquick.posnative.db.TicketEntity
-import com.getquick.posnative.db.TicketLineEntity
 import com.getquick.posnative.util.deviceId
 import com.getquick.posnative.util.deviceLabel
-import com.getquick.posnative.util.isoUtcNow
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
@@ -68,6 +64,9 @@ class CatalogRepo(
     fun observeActivities() = dao.observeActivities()
     fun observeRewards() = dao.observeRewards()
     suspend fun item(id: Int) = dao.item(id)
+
+    /** True when nothing is cached yet — the menu needs a first sync before it can render. */
+    suspend fun isEmpty(): Boolean = dao.itemCount() == 0
 
     suspend fun refreshFromServer(): Result<Unit> = runCatching {
         val resp = client.api().catalog()
@@ -192,29 +191,34 @@ class SaleRepo(
     suspend fun linesFor(saleId: String) = dao.linesFor(saleId)
 }
 
-/** Stored-value RFID wristbands: look up a keyfob's balance and add credit. */
+/** Stored-value RFID tags: look up a tag's balance and add credit. */
 class AccountRepo(
     private val client: ApiClient,
     private val session: SessionStore,
 ) {
-    suspend fun lookup(keyfob: String) = runCatching {
-        client.api().accountByKeyfob(keyfob)
+    suspend fun lookup(tagUid: String) = runCatching {
+        client.api().accountByTag(tagUid)
     }
 
     /** Balance + holder + activity statement. [limit] slices the entries (total_entries has the count). */
-    suspend fun ledger(keyfob: String, limit: Int? = null) = runCatching {
-        client.api().wristbandLedger(keyfob, limit)
+    suspend fun ledger(tagUid: String, limit: Int? = null) = runCatching {
+        client.api().tagLedger(tagUid, limit)
+    }
+
+    /** Every customer's open ticket (a tag running a tab), newest-first, with what they owe. */
+    suspend fun openTickets() = runCatching {
+        client.api().openTickets()
     }
 
     suspend fun topUp(
-        keyfob: String,
+        tagUid: String,
         amountCents: Int,
         holderName: String? = null,
         note: String? = null,
     ) = runCatching {
         client.api().topUp(
             com.getquick.posnative.api.TopUpRequest(
-                keyfob = keyfob,
+                tag_uid = tagUid,
                 amount_cents = amountCents,
                 holder_name = holderName?.ifBlank { null },
                 note = note?.ifBlank { null },
@@ -222,16 +226,16 @@ class AccountRepo(
         )
     }
 
-    /** Debit a wristband for a sale. Idempotent by [transactionId]. */
+    /** Debit a tag for a sale. Idempotent by [transactionId]. */
     suspend fun charge(
-        keyfob: String,
+        tagUid: String,
         amountCents: Int,
         transactionId: String,
         note: String? = null,
     ) = runCatching {
         client.api().charge(
             com.getquick.posnative.api.ChargeRequest(
-                keyfob = keyfob,
+                tag_uid = tagUid,
                 amount_cents = amountCents,
                 transaction_id = transactionId,
                 note = note?.ifBlank { null },
@@ -239,22 +243,22 @@ class AccountRepo(
         )
     }
 
-    /** Award an activity's loyalty points to a wristband (staff-initiated). */
-    suspend fun earn(keyfob: String, activityId: Int, note: String? = null) = runCatching {
+    /** Award an activity's loyalty points to a tag (staff-initiated). */
+    suspend fun earn(tagUid: String, activityId: Int, note: String? = null) = runCatching {
         client.api().earn(
             com.getquick.posnative.api.EarnRequest(
-                keyfob = keyfob,
+                tag_uid = tagUid,
                 activity_id = activityId,
                 note = note?.ifBlank { null },
             )
         )
     }
 
-    /** Redeem a reward against a wristband's points. */
-    suspend fun redeem(keyfob: String, rewardId: Int, note: String? = null) = runCatching {
+    /** Redeem a reward against a tag's points. */
+    suspend fun redeem(tagUid: String, rewardId: Int, note: String? = null) = runCatching {
         client.api().redeem(
             com.getquick.posnative.api.RedeemRequest(
-                keyfob = keyfob,
+                tag_uid = tagUid,
                 reward_id = rewardId,
                 note = note?.ifBlank { null },
             )
@@ -262,10 +266,10 @@ class AccountRepo(
     }
 
     /** Spend points like money toward a sale. Idempotent by [transactionId]. */
-    suspend fun spendPoints(keyfob: String, points: Int, transactionId: String, note: String? = null) = runCatching {
+    suspend fun spendPoints(tagUid: String, points: Int, transactionId: String, note: String? = null) = runCatching {
         client.api().spendPoints(
             com.getquick.posnative.api.SpendPointsRequest(
-                keyfob = keyfob,
+                tag_uid = tagUid,
                 points = points,
                 transaction_id = transactionId,
                 note = note?.ifBlank { null },
@@ -278,20 +282,20 @@ class AccountRepo(
         client.api().listCustomers(q?.ifBlank { null }).customers
     }
 
-    /** Link an EXISTING customer to a tapped wristband. One band per customer. */
-    suspend fun assignCustomer(keyfob: String, customerId: Int) = runCatching {
+    /** Link an EXISTING customer to a tapped tag. One tag per customer. */
+    suspend fun assignCustomer(tagUid: String, customerId: Int) = runCatching {
         client.api().assignCustomer(
-            com.getquick.posnative.api.AssignRequest(keyfob = keyfob, customer_id = customerId)
+            com.getquick.posnative.api.AssignRequest(tag_uid = tagUid, customer_id = customerId)
         )
     }
 
     /**
-     * Create a customer profile and bind it to [keyfob]. Online only — a face photo
+     * Create a customer profile and bind it to [tagUid]. Online only — a face photo
      * is too big to queue, and enrollment is never time-critical the way a sale is.
      * Failures surface as [ApiException] so the caller can react to "already_enrolled".
      */
     suspend fun enroll(
-        keyfob: String,
+        tagUid: String,
         name: String,
         email: String? = null,
         phone: String? = null,
@@ -301,7 +305,7 @@ class AccountRepo(
         val text = "text/plain".toMediaType()
         Result.success(
             client.api().enrollCustomer(
-                keyfob = keyfob.toRequestBody(text),
+                tagUid = tagUid.toRequestBody(text),
                 name   = name.toRequestBody(text),
                 email  = email?.ifBlank { null }?.toRequestBody(text),
                 phone  = phone?.ifBlank { null }?.toRequestBody(text),
@@ -315,11 +319,11 @@ class AccountRepo(
         Result.failure(client.asApiException(t))
     }
 
-    /** Manager/admin: void a band charge (by its ledger id), crediting the amount back. */
-    suspend fun voidCharge(keyfob: String, ledgerId: Int, reason: String? = null) = runCatching {
+    /** Manager/admin: void a tag charge (by its ledger id), crediting the amount back. */
+    suspend fun voidCharge(tagUid: String, ledgerId: Int, reason: String? = null) = runCatching {
         client.api().voidCharge(
             com.getquick.posnative.api.VoidRequest(
-                keyfob = keyfob, ledger_id = ledgerId, reason = reason?.ifBlank { null },
+                tag_uid = tagUid, ledger_id = ledgerId, reason = reason?.ifBlank { null },
             )
         )
     }
@@ -341,27 +345,4 @@ class AccountRepo(
         relative.startsWith("http")    -> relative
         else                           -> client.imageBaseUrl() + relative
     }
-}
-
-/** Local-only ticket store (parked carts). Server sync of tickets is a future phase. */
-class TicketRepo(
-    private val dao: TicketDao,
-    private val session: SessionStore,
-) {
-    fun observeOpen() = dao.observeOpen()
-    fun observeOpenCount() = dao.observeOpenCount()
-
-    suspend fun ticket(id: String) = dao.ticket(id)
-    suspend fun lines(id: String) = dao.lines(id)
-
-    /** Save (or overwrite) the cart as a ticket. */
-    suspend fun saveTicket(ticket: TicketEntity, lines: List<TicketLineEntity>) {
-        dao.upsertTicket(ticket)
-        dao.clearLines(ticket.id)
-        if (lines.isNotEmpty()) dao.upsertLines(lines)
-    }
-
-    suspend fun close(id: String) = dao.setStatus(id, "closed", isoUtcNow())
-    suspend fun void(id: String)  = dao.setStatus(id, "voided", isoUtcNow())
-    suspend fun delete(id: String) = dao.delete(id)
 }

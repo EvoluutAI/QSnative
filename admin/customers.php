@@ -4,23 +4,22 @@ require_admin();  // managers + admins
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     require_csrf();
-    $a     = $_POST['action'] ?? '';
-    $pdo   = db();
-    $me_id = (int)($_SESSION['admin_user_id'] ?? 0);
+    $a   = $_POST['action'] ?? '';
+    $pdo = db();
 
     if ($a === 'add' || $a === 'update') {
         $id    = (int)($_POST['id'] ?? 0);
         $name  = trim((string)($_POST['name'] ?? ''));
         $email = trim((string)($_POST['email'] ?? '')) ?: null;
         $phone = trim((string)($_POST['phone'] ?? '')) ?: null;
-        $keyfob = trim((string)($_POST['keyfob'] ?? ''));
+        $tagUid = trim((string)($_POST['tag_uid'] ?? ''));
 
         if ($name === '') {
             flash('A name is required.');
         } elseif ($email !== null && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
             flash('That email address does not look right.');
-        } elseif ($keyfob !== '' && !preg_match('/^\d{1,32}$/', $keyfob)) {
-            flash('Keyfob must be the numeric id read from the wristband.');
+        } elseif ($tagUid !== '' && !preg_match('/^\d{1,32}$/', $tagUid)) {
+            flash('Tag UID must be the numeric id read from the tag.');
         } else {
             $current = $id > 0 ? customer_by_id($id) : null;
             if ($id > 0 && !$current) {
@@ -54,24 +53,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $id = (int)$pdo->lastInsertId();
                 }
                 // holder_name is a denormalized mirror of customers.name.
-                $pdo->prepare("UPDATE wristband_accounts SET holder_name=? WHERE customer_id=?")->execute([$name, $id]);
+                $pdo->prepare("UPDATE tag_accounts SET holder_name=? WHERE customer_id=?")->execute([$name, $id]);
 
-                if ($keyfob !== '') {
-                    $sel = $pdo->prepare("SELECT id, customer_id FROM wristband_accounts WHERE keyfob=? FOR UPDATE");
-                    $sel->execute([$keyfob]);
-                    $wristband = $sel->fetch();
-                    if ($wristband && (int)$wristband['customer_id'] > 0 && (int)$wristband['customer_id'] !== $id) {
+                if ($tagUid !== '') {
+                    $sel = $pdo->prepare("SELECT id, customer_id FROM tag_accounts WHERE tag_uid=? FOR UPDATE");
+                    $sel->execute([$tagUid]);
+                    $tag = $sel->fetch();
+                    if ($tag && (int)$tag['customer_id'] > 0 && (int)$tag['customer_id'] !== $id) {
                         $pdo->rollBack();
                         if ($oldPhoto !== null) delete_uploaded_image($photoUrl);
-                        flash("Keyfob $keyfob already belongs to another customer.");
+                        flash("Tag UID $tagUid already belongs to another customer.");
                         header('Location: customers.php'); exit;
                     }
-                    if ($wristband) {
-                        $pdo->prepare("UPDATE wristband_accounts SET customer_id=?, holder_name=? WHERE id=?")
-                            ->execute([$id, $name, (int)$wristband['id']]);
+                    if ($tag) {
+                        $pdo->prepare("UPDATE tag_accounts SET customer_id=?, holder_name=? WHERE id=?")
+                            ->execute([$id, $name, (int)$tag['id']]);
                     } else {
-                        $pdo->prepare("INSERT INTO wristband_accounts (keyfob, customer_id, holder_name, balance_cents) VALUES (?,?,?,0)")
-                            ->execute([$keyfob, $id, $name]);
+                        $pdo->prepare("INSERT INTO tag_accounts (tag_uid, customer_id, holder_name, balance_cents) VALUES (?,?,?,0)")
+                            ->execute([$tagUid, $id, $name]);
                     }
                 }
                 $pdo->commit();
@@ -95,104 +94,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $pdo->prepare("UPDATE customers SET contactable = 1 - contactable WHERE id = ?")->execute([$id]);
         flash('Contact preference updated.');
 
-    } elseif ($a === 'link_fob') {
+    } elseif ($a === 'link_tag') {
         $id     = (int)($_POST['id'] ?? 0);
-        $keyfob = trim((string)($_POST['keyfob'] ?? ''));
+        $tagUid = trim((string)($_POST['tag_uid'] ?? ''));
         $cust   = customer_by_id($id);
         if (!$cust) {
             flash('Customer not found.');
-        } elseif (!preg_match('/^\d{1,32}$/', $keyfob)) {
-            flash('Keyfob must be the numeric id read from the wristband.');
+        } elseif (!preg_match('/^\d{1,32}$/', $tagUid)) {
+            flash('Tag UID must be the numeric id read from the tag.');
         } else {
             $pdo->beginTransaction();
-            $sel = $pdo->prepare("SELECT id, customer_id FROM wristband_accounts WHERE keyfob=? FOR UPDATE");
-            $sel->execute([$keyfob]);
-            $wristband = $sel->fetch();
-            // One-band rule: a customer may hold only one active wristband.
-            $has = $pdo->prepare("SELECT keyfob FROM wristband_accounts WHERE customer_id=? AND active=1 AND keyfob<>? LIMIT 1");
-            $has->execute([$id, $keyfob]);
+            $sel = $pdo->prepare("SELECT id, customer_id FROM tag_accounts WHERE tag_uid=? FOR UPDATE");
+            $sel->execute([$tagUid]);
+            $tag = $sel->fetch();
+            // One-tag rule: a customer may hold only one active tag.
+            $has = $pdo->prepare("SELECT tag_uid FROM tag_accounts WHERE customer_id=? AND active=1 AND tag_uid<>? LIMIT 1");
+            $has->execute([$id, $tagUid]);
             $other = $has->fetch();
-            if ($wristband && (int)$wristband['customer_id'] > 0 && (int)$wristband['customer_id'] !== $id) {
+            if ($tag && (int)$tag['customer_id'] > 0 && (int)$tag['customer_id'] !== $id) {
                 $pdo->rollBack();
-                flash("Keyfob $keyfob already belongs to another customer.");
+                flash("Tag UID $tagUid already belongs to another customer.");
             } elseif ($other) {
                 $pdo->rollBack();
-                flash("{$cust['name']} already has a wristband ({$other['keyfob']}). Remove it first.");
+                flash("{$cust['name']} already has a tag ({$other['tag_uid']}). Remove it first.");
             } else {
-                if ($wristband) {
-                    $pdo->prepare("UPDATE wristband_accounts SET customer_id=?, holder_name=? WHERE id=?")
-                        ->execute([$id, $cust['name'], (int)$wristband['id']]);
+                if ($tag) {
+                    $pdo->prepare("UPDATE tag_accounts SET customer_id=?, holder_name=? WHERE id=?")
+                        ->execute([$id, $cust['name'], (int)$tag['id']]);
                 } else {
-                    $pdo->prepare("INSERT INTO wristband_accounts (keyfob, customer_id, holder_name, balance_cents) VALUES (?,?,?,0)")
-                        ->execute([$keyfob, $id, $cust['name']]);
+                    $pdo->prepare("INSERT INTO tag_accounts (tag_uid, customer_id, holder_name, balance_cents) VALUES (?,?,?,0)")
+                        ->execute([$tagUid, $id, $cust['name']]);
                 }
                 $pdo->commit();
-                flash("Keyfob $keyfob linked to {$cust['name']}.");
+                flash("Tag UID $tagUid linked to {$cust['name']}.");
             }
         }
 
-    } elseif ($a === 'unlink_fob') {
-        // The wristband and its balance survive; it just loses its owner.
-        $keyfob = trim((string)($_POST['keyfob'] ?? ''));
-        $upd = $pdo->prepare("UPDATE wristband_accounts SET customer_id=NULL, holder_name=NULL WHERE keyfob=?");
-        $upd->execute([$keyfob]);
+    } elseif ($a === 'unlink_tag') {
+        // The tag and its balance survive; it just loses its owner.
+        $tagUid = trim((string)($_POST['tag_uid'] ?? ''));
+        $upd = $pdo->prepare("UPDATE tag_accounts SET customer_id=NULL, holder_name=NULL WHERE tag_uid=?");
+        $upd->execute([$tagUid]);
         flash($upd->rowCount() > 0
-            ? "Keyfob $keyfob unlinked. Its balance is untouched."
-            : "No wristband found for keyfob $keyfob.");
+            ? "Tag UID $tagUid unlinked. Its balance is untouched."
+            : "No tag found for tag_uid $tagUid.");
 
-    } elseif ($a === 'adjust_band') {
-        // Adjust a band's balance/points with an audited reason (merged in from the
-        // old Wristbands page). holder_name is only editable on an unassigned band —
-        // an assigned band mirrors the customer's name.
-        $bandId    = (int)($_POST['band_id'] ?? 0);
-        $newBal    = dollars_to_cents((string)($_POST['balance'] ?? '0'));
-        $newPoints = max(0, (int)($_POST['points'] ?? 0));
-        $note      = trim((string)($_POST['note'] ?? '')) ?: null;
-        $holder    = trim((string)($_POST['holder_name'] ?? ''));
-
-        $pdo->beginTransaction();
-        $sel = $pdo->prepare("SELECT id, keyfob, balance_cents, points_balance, customer_id
-            FROM wristband_accounts WHERE id = ? FOR UPDATE");
-        $sel->execute([$bandId]);
-        $wb = $sel->fetch();
-        if (!$wb) {
-            $pdo->rollBack();
-            flash('Wristband not found.');
-        } else {
-            $delta  = $newBal - (int)$wb['balance_cents'];
-            $pdelta = $newPoints - (int)$wb['points_balance'];
-            if ($wb['customer_id'] !== null) {
-                $pdo->prepare("UPDATE wristband_accounts SET balance_cents=?, points_balance=? WHERE id=?")
-                    ->execute([$newBal, $newPoints, $bandId]);
-            } else {
-                $pdo->prepare("UPDATE wristband_accounts SET holder_name=?, balance_cents=?, points_balance=? WHERE id=?")
-                    ->execute([$holder ?: null, $newBal, $newPoints, $bandId]);
-            }
-            if ($delta !== 0) {
-                $pdo->prepare("INSERT INTO wristband_ledger
-                    (account_id, keyfob, type, amount_cents, balance_after_cents, user_id, note)
-                    VALUES (?, ?, 'adjustment', ?, ?, ?, ?)")
-                    ->execute([$bandId, $wb['keyfob'], $delta, $newBal, $me_id,
-                        $note ? "admin: $note" : 'admin: balance adjustment']);
-            }
-            if ($pdelta !== 0) {
-                $pdo->prepare("INSERT INTO points_ledger
-                    (account_id, keyfob, type, points_delta, points_after, user_id, note)
-                    VALUES (?, ?, 'adjustment', ?, ?, ?, ?)")
-                    ->execute([$bandId, $wb['keyfob'], $pdelta, $newPoints, $me_id,
-                        $note ? "admin: $note" : 'admin: points adjustment']);
-            }
-            $pdo->commit();
-            $bits = [];
-            if ($delta !== 0)  $bits[] = 'balance adjusted by ' . fmt_money($delta);
-            if ($pdelta !== 0) $bits[] = 'points ' . ($pdelta > 0 ? '+' : '−') . abs($pdelta);
-            flash($bits ? 'Saved · ' . implode(' · ', $bits) . '.' : 'Wristband details saved.');
-        }
-
-    } elseif ($a === 'toggle_band') {
-        $bandId = (int)($_POST['band_id'] ?? 0);
-        $pdo->prepare("UPDATE wristband_accounts SET active = 1 - active WHERE id = ?")->execute([$bandId]);
-        flash('Wristband status updated.');
+    } elseif ($a === 'toggle_tag') {
+        $tagId = (int)($_POST['tag_id'] ?? 0);
+        $pdo->prepare("UPDATE tag_accounts SET active = 1 - active WHERE id = ?")->execute([$tagId]);
+        flash('Tag status updated.');
 
     } elseif ($a === 'update_photo') {
         // Photo-only change from the avatar popup — leaves name/email/phone/contactable alone.
@@ -214,44 +164,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    // Route back to wherever the form was submitted from: an unassigned-band
-    // drill-down (back_band), a customer profile (back_id), or the roster.
-    $backBand = trim((string)($_POST['back_band'] ?? ''));
-    $backId   = (int)($_POST['back_id'] ?? 0);
-    if ($backBand !== '') {
-        header('Location: customers.php?band=' . urlencode($backBand)); exit;
+    // Route back to wherever the form was submitted from: an unassigned-tag
+    // drill-down (back_tag), a customer profile (back_id), or the roster.
+    $backTag = trim((string)($_POST['back_tag'] ?? ''));
+    $backId  = (int)($_POST['back_id'] ?? 0);
+    if ($backTag !== '') {
+        header('Location: customers.php?tag=' . urlencode($backTag)); exit;
     }
     header('Location: ' . ($backId > 0 ? "customer.php?id=$backId" : 'customers.php')); exit;
 }
 
-// ---------- Single-band drill-down ----------
-// Unassigned bands (and any band's full ledger) are managed here now that the
-// standalone Wristbands page is gone. Reached from a customer profile or the
-// "Unassigned wristbands" list below.
-$detailKeyfob = trim((string)($_GET['band'] ?? ''));
-if ($detailKeyfob !== '' && preg_match('/^\d{1,32}$/', $detailKeyfob)) {
-    $band = band_by_keyfob($detailKeyfob);
-    layout_head('Wristband ' . $detailKeyfob);
+// ---------- Single-tag drill-down ----------
+// Unassigned tags (and any tag's full ledger) are managed here now that the
+// standalone Tags page is gone. Reached from a customer profile or the
+// "Unassigned tags" list below.
+$detailTagUid = trim((string)($_GET['tag'] ?? ''));
+if ($detailTagUid !== '' && preg_match('/^\d{1,32}$/', $detailTagUid)) {
+    $tag = tag_by_uid($detailTagUid);
+    layout_head('Tag ' . $detailTagUid);
     ?>
     <div class="pagehead reveal">
       <div>
-        <h1 class="pagehead__title"><?= h($band['holder_name'] ?? "Wristband $detailKeyfob") ?></h1>
-        <p class="pagehead__sub">Keyfob <?= h($detailKeyfob) ?>
-          <?php if ($band && $band['customer_id']): ?> · <a href="customer.php?id=<?= (int)$band['customer_id'] ?>">open linked customer</a><?php endif; ?>
+        <h1 class="pagehead__title"><?= h($tag['holder_name'] ?? "Tag $detailTagUid") ?></h1>
+        <p class="pagehead__sub">Tag UID <?= h($detailTagUid) ?>
+          <?php if ($tag && $tag['customer_id']): ?> · <a href="customer.php?id=<?= (int)$tag['customer_id'] ?>">open linked customer</a><?php endif; ?>
         </p>
       </div>
       <a class="btn btn--ghost" href="customers.php">&larr; All customers</a>
     </div>
-    <?php if (!$band): ?>
-      <div class="empty"><div class="empty__title">No wristband with keyfob <?= h($detailKeyfob) ?></div></div>
+    <?php if (!$tag): ?>
+      <div class="empty"><div class="empty__title">No tag with tag_uid <?= h($detailTagUid) ?></div></div>
     <?php else: ?>
       <section class="section reveal reveal--1">
         <div class="section__head">
-          <h2 class="section__title">Balance, points &amp; history</h2>
-          <span class="section__no">Adjust with a reason — every change is logged</span>
+          <h2 class="section__title">History</h2>
+          <span class="section__no">Money &amp; points activity for this tag</span>
         </div>
-        <?php $backHidden = '<input type="hidden" name="back_band" value="' . h($detailKeyfob) . '">';
-              include __DIR__ . '/_band_detail.php'; ?>
+        <?php $backHidden = '<input type="hidden" name="back_tag" value="' . h($detailTagUid) . '">';
+              include __DIR__ . '/_tag_detail.php'; ?>
       </section>
     <?php endif; ?>
     <?php
@@ -277,15 +227,15 @@ if ($q !== '') {
 // can't be applied to a search subset.
 $dragMode = ($q === '');
 
-// Wristbands per customer, in one pass.
-$fobsByCustomer = [];
-foreach (db()->query("SELECT keyfob, customer_id, balance_cents, points_balance, active FROM wristband_accounts WHERE customer_id IS NOT NULL ORDER BY keyfob")->fetchAll() as $c) {
-    $fobsByCustomer[(int)$c['customer_id']][] = $c;
+// Tags per customer, in one pass.
+$tagsByCustomer = [];
+foreach (db()->query("SELECT tag_uid, customer_id, balance_cents, points_balance, active FROM tag_accounts WHERE customer_id IS NOT NULL ORDER BY tag_uid")->fetchAll() as $c) {
+    $tagsByCustomer[(int)$c['customer_id']][] = $c;
 }
-// Unassigned bands have no customer profile, so they live here now (the standalone
-// Wristbands page was merged into Customers).
-$unassigned = db()->query("SELECT id, keyfob, holder_name, balance_cents, points_balance, active
-    FROM wristband_accounts WHERE customer_id IS NULL ORDER BY active DESC, keyfob")->fetchAll();
+// Unassigned tags have no customer profile, so they live here now (the standalone
+// Tags page was merged into Customers).
+$unassigned = db()->query("SELECT id, tag_uid, holder_name, balance_cents, points_balance, active
+    FROM tag_accounts WHERE customer_id IS NULL ORDER BY active DESC, tag_uid")->fetchAll();
 $unlinkedCount = count($unassigned);
 // Reachable = opted in AND actually has an email or phone. (Broadcast sending is not built yet.)
 $reachable = (int)db()->query("
@@ -309,9 +259,9 @@ function customer_avatar(array $c, int $size = 44): string {
   <div>
     <h1 class="pagehead__title">Customers <span class="pagehead__count"><?= count($customers) ?></span></h1>
     <p class="pagehead__sub">
-      Profiles bound to stored-value keyfobs
+      Profiles bound to stored-value tags
       · <?= $reachable ?> opted in to event updates
-      <?php if ($unlinkedCount): ?> · <a href="#unassigned"><?= $unlinkedCount ?> wristband<?= $unlinkedCount === 1 ? '' : 's' ?> with no profile</a><?php endif; ?>
+      <?php if ($unlinkedCount): ?> · <a href="#unassigned"><?= $unlinkedCount ?> tag<?= $unlinkedCount === 1 ? '' : 's' ?> with no profile</a><?php endif; ?>
     </p>
   </div>
   <form method="get" class="inline-form">
@@ -359,16 +309,16 @@ function customer_avatar(array $c, int $size = 44): string {
 
 <section class="section reveal reveal--2" style="border-left:4px solid var(--primary)">
   <div class="section__head">
-    <h2 class="section__title">Giving a customer a wristband</h2>
-    <span class="section__no">Bands are issued by tapping — not by typing a keyfob here</span>
+    <h2 class="section__title">Giving a customer a tag</h2>
+    <span class="section__no">Tags are issued by tapping — not by typing a tag_uid here</span>
   </div>
   <div class="section__body" style="font-size:13.5px;color:var(--ink-3);line-height:1.7">
     <ol style="margin:0;padding-left:20px">
-      <li>On the <strong>Android device</strong>, open <strong>Top Up</strong> and <strong>tap the blank wristband</strong> on the back of the device.</li>
+      <li>On the <strong>Android device</strong>, open <strong>Top Up</strong> and <strong>tap the blank tag</strong> on the back of the device.</li>
       <li>Press <strong>Assign to Customer</strong> and pick the person from the list — or <strong>Enroll customer</strong> to create a brand-new profile with a photo.</li>
-      <li>The band is now linked. Each customer may hold <strong>one wristband</strong> at a time.</li>
+      <li>The tag is now linked. Each customer may hold <strong>one tag</strong> at a time.</li>
     </ol>
-    <p style="margin:10px 0 0;color:var(--mute)">On this screen you can also link an <em>existing</em> customer to a spare band from their profile — click a customer below.</p>
+    <p style="margin:10px 0 0;color:var(--mute)">On this screen you can also link an <em>existing</em> customer to a spare tag from their profile — click a customer below.</p>
   </div>
 </section>
 
@@ -391,7 +341,7 @@ function customer_avatar(array $c, int $size = 44): string {
       <th style="width:56px"></th>
       <th>Name</th>
       <th>Contact</th>
-      <th>Wristband</th>
+      <th>Tag</th>
       <th class="right" style="width:110px">Balance</th>
       <th class="right" style="width:80px">Points</th>
       <th class="center">Contact OK</th>
@@ -404,9 +354,9 @@ function customer_avatar(array $c, int $size = 44): string {
       </td></tr>
     <?php else: foreach ($customers as $c):
         $cid  = (int)$c['id'];
-        $fobs = $fobsByCustomer[$cid] ?? [];
-        $bal  = 0; foreach ($fobs as $f) $bal += (int)$f['balance_cents'];
-        $pts  = 0; foreach ($fobs as $f) $pts += (int)$f['points_balance'];
+        $tags = $tagsByCustomer[$cid] ?? [];
+        $bal  = 0; foreach ($tags as $f) $bal += (int)$f['balance_cents'];
+        $pts  = 0; foreach ($tags as $f) $pts += (int)$f['points_balance'];
     ?>
       <tr<?= $dragMode ? ' class="drag-row"' : '' ?> data-id="<?= $cid ?>" data-href="customer.php?id=<?= $cid ?>" title="Open profile">
         <?php if ($dragMode): ?><td><span class="drag-handle" aria-label="Drag to reorder"></span></td><?php endif; ?>
@@ -420,10 +370,10 @@ function customer_avatar(array $c, int $size = 44): string {
           <?php if (!$c['email'] && !$c['phone']): ?>—<?php endif; ?>
         </td>
         <td>
-          <?php if ($fobs): foreach ($fobs as $f): ?>
-            <div class="mono" style="font-size:12px"><?= h($f['keyfob']) ?></div>
+          <?php if ($tags): foreach ($tags as $f): ?>
+            <div class="mono" style="font-size:12px"><?= h($f['tag_uid']) ?></div>
           <?php endforeach; else: ?>
-            <span class="muted" style="font-size:12px">no wristband</span>
+            <span class="muted" style="font-size:12px">no tag</span>
           <?php endif; ?>
         </td>
         <td class="right price"><?= fmt_money($bal) ?></td>
@@ -442,12 +392,12 @@ function customer_avatar(array $c, int $size = 44): string {
 
 <section class="section reveal reveal--4" id="unassigned" style="padding:0;margin-top:24px">
   <div class="section__head" style="padding:18px 22px 0;border:0">
-    <h2 class="section__title">Unassigned wristbands <span class="pagehead__count"><?= $unlinkedCount ?></span></h2>
-    <span class="section__no">Spare / blank bands not linked to a customer — tap one on the Android device to assign it</span>
+    <h2 class="section__title">Unassigned tags <span class="pagehead__count"><?= $unlinkedCount ?></span></h2>
+    <span class="section__no">Spare / blank tags not linked to a customer — tap one on the Android device to assign it</span>
   </div>
   <table class="t">
     <thead><tr>
-      <th>Keyfob</th>
+      <th>Tag UID</th>
       <th>Holder</th>
       <th class="right" style="width:120px">Balance</th>
       <th class="right" style="width:80px">Points</th>
@@ -456,17 +406,17 @@ function customer_avatar(array $c, int $size = 44): string {
     </tr></thead>
     <tbody>
     <?php if (!$unassigned): ?>
-      <tr><td colspan="6" class="muted" style="padding:24px">No unassigned wristbands — every band is linked to a customer.</td></tr>
+      <tr><td colspan="6" class="muted" style="padding:24px">No unassigned tags — every tag is linked to a customer.</td></tr>
     <?php else: foreach ($unassigned as $b): ?>
-      <tr data-href="customers.php?band=<?= h($b['keyfob']) ?>" title="Manage this band">
-        <td><a class="mono" href="customers.php?band=<?= h($b['keyfob']) ?>" style="font-size:13px;font-weight:600"><?= h($b['keyfob']) ?></a></td>
+      <tr data-href="customers.php?tag=<?= h($b['tag_uid']) ?>" title="Manage this tag">
+        <td><a class="mono" href="customers.php?tag=<?= h($b['tag_uid']) ?>" style="font-size:13px;font-weight:600"><?= h($b['tag_uid']) ?></a></td>
         <td class="muted" style="font-size:13px"><?= $b['holder_name'] ? h($b['holder_name']) : '—' ?></td>
         <td class="right price"><?= fmt_money((int)$b['balance_cents']) ?></td>
         <td class="right price"><?= (int)$b['points_balance'] ?> <span class="muted" style="font-size:11px">pts</span></td>
         <td class="center" title="<?= $b['active'] ? 'Active' : 'Inactive' ?>">
           <?= $b['active'] ? '<span style="color:var(--good);font-size:16px">&#9679;</span>' : '<span class="muted" style="font-size:16px">&#9675;</span>' ?>
         </td>
-        <td class="right"><a class="btn btn--ghost btn--small" href="customers.php?band=<?= h($b['keyfob']) ?>">Manage</a></td>
+        <td class="right"><a class="btn btn--ghost btn--small" href="customers.php?tag=<?= h($b['tag_uid']) ?>">Manage</a></td>
       </tr>
     <?php endforeach; endif; ?>
     </tbody>

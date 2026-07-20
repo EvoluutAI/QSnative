@@ -58,17 +58,17 @@ import com.getquick.posnative.ui.theme.Primary
 import com.getquick.posnative.ui.theme.PrimaryWash
 
 /**
- * Enroll a customer against a tapped keyfob: details → photo → confirm.
- * [onEnrolled] fires once the profile exists, so the caller can reload the wristband.
+ * Enroll a customer against a tapped tag: details → photo → confirm.
+ * [onEnrolled] fires once the profile exists, so the caller can reload the tag.
  */
 @Composable
 fun EnrollScreen(
-    keyfob: String,
+    tagUid: String,
     onBack: () -> Unit,
     onEnrolled: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val vm: EnrollVm = viewModel(factory = EnrollVm.Factory(ctx, ctx.sl, keyfob))
+    val vm: EnrollVm = viewModel(factory = EnrollVm.Factory(ctx, ctx.sl, tagUid))
     val ui by vm.ui.collectAsStateWithLifecycle()
 
     // Hand control back to the top-up screen once the profile is created.
@@ -94,7 +94,7 @@ fun EnrollScreen(
 
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp).verticalScroll(rememberScrollState())) {
             Spacer(Modifier.height(14.dp))
-            KeyfobChip(keyfob)
+            TagUidChip(tagUid)
             Spacer(Modifier.height(18.dp))
 
             when (ui.step) {
@@ -116,7 +116,7 @@ fun EnrollScreen(
 }
 
 @Composable
-private fun KeyfobChip(keyfob: String) {
+private fun TagUidChip(tagUid: String) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
@@ -124,15 +124,15 @@ private fun KeyfobChip(keyfob: String) {
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("KEYFOB", color = Mute, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text("TAG UID", color = Mute, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.size(8.dp))
-        Text(keyfob, color = Primary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text(tagUid, color = Primary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
 private fun DetailsStep(ui: EnrollUi, vm: EnrollVm) {
-    Text("Who is this wristband for?", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+    Text("Who is this tag for?", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(4.dp))
     Text("You'll take their photo next.", color = Mute, fontSize = 13.sp)
     Spacer(Modifier.height(18.dp))

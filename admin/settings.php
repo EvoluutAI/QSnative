@@ -21,10 +21,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
+    // Open-ticket cap gets a dedicated dollars editor → stored as tab_limit_cents.
+    if (isset($_POST['outstanding_cap'])) {
+        $capRaw = trim(str_replace([',', '$'], '', (string)$_POST['outstanding_cap']));
+        if ($capRaw === '' || !is_numeric($capRaw) || (float)$capRaw < 0) {
+            flash('Open-ticket cap must be a dollar amount of $0 or more.');
+            header('Location: settings.php'); exit;
+        }
+        db()->prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)")
+            ->execute([TAB_LIMIT_KEY, (string)(int)round((float)$capRaw * 100)]);
+    }
+
     $upd = db()->prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)");
     foreach ($_POST as $k => $v) {
-        if ($k === 'csrf' || $k === 'topup_denoms') continue;
-        if ($k === TOPUP_DENOMS_KEY) continue;          // owned by the dedicated editor above
+        if ($k === 'csrf' || $k === 'topup_denoms' || $k === 'outstanding_cap') continue;
+        if ($k === TOPUP_DENOMS_KEY || $k === TAB_LIMIT_KEY) continue;   // owned by the dedicated editors above
         if (!preg_match('/^[a-z0-9_]+$/', $k)) continue;
         $upd->execute([$k, (string)$v]);
     }
@@ -35,9 +46,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // The denomination key is rendered by its own editor, not the generic list.
 $rows = array_filter(
     db()->query("SELECT k, v FROM settings ORDER BY k")->fetchAll(),
-    fn($r) => $r['k'] !== TOPUP_DENOMS_KEY
+    fn($r) => $r['k'] !== TOPUP_DENOMS_KEY && $r['k'] !== TAB_LIMIT_KEY
 );
 $denomDollars = implode(', ', array_map(fn($c) => rtrim(rtrim(number_format($c / 100, 2), '0'), '.'), topup_denominations()));
+// Always show money with two decimals (no trailing-zero stripping, no thousands comma).
+$tabLimitDollars = number_format(tab_limit_cents() / 100, 2, '.', '');
 
 $labels = [
   'business_name'  => 'Business Name',
@@ -46,7 +59,6 @@ $labels = [
   'receipt_footer' => 'Receipt Footer',
   'manager_pin_required_above_discount_cents' => 'Manager PIN Required Above (¢)',
   'cents_per_point' => 'Point value (¢ per point)',
-  'tab_limit_cents' => 'Tab limit (¢)',
 ];
 
 layout_head('Settings');
@@ -69,8 +81,11 @@ layout_head('Settings');
     </div>
     <div class="section__body">
       <label class="lbl" for="topup_denoms" style="margin:0 0 6px">Amounts in dollars, comma-separated</label>
-      <input type="text" id="topup_denoms" name="topup_denoms" value="<?= h($denomDollars) ?>"
-             placeholder="5, 10, 25, 50, 100" style="max-width:420px">
+      <div style="display:flex;align-items:center;gap:8px;max-width:420px">
+        <span style="font-size:20px;font-weight:700;color:var(--ink)"><?= h(currency_symbol()) ?></span>
+        <input type="text" id="topup_denoms" name="topup_denoms" value="<?= h($denomDollars) ?>"
+               placeholder="5, 10, 25, 50, 100" style="flex:1">
+      </div>
       <p class="muted" style="font-size:12px;margin:8px 0 0">
         1–8 amounts, each between $1 and $10,000. These are the only top-up values the POS app will accept.
       </p>
@@ -88,6 +103,23 @@ layout_head('Settings');
         </div>
       </div>
     <?php endforeach; ?>
+  </div>
+
+  <div class="section" style="margin-top:20px">
+    <div class="section__head">
+      <h2 class="section__title">Open-ticket cap</h2>
+    </div>
+    <div class="section__body">
+      <label class="lbl" for="outstanding_cap" style="margin:0 0 6px">Maximum a customer's open ticket can reach</label>
+      <div style="display:flex;align-items:center;gap:8px;max-width:420px">
+        <span style="font-size:20px;font-weight:700;color:var(--ink)"><?= h(currency_symbol()) ?></span>
+        <input type="text" id="outstanding_cap" name="outstanding_cap" value="<?= h($tabLimitDollars) ?>"
+               placeholder="200" inputmode="decimal" style="flex:1">
+      </div>
+      <p class="muted" style="font-size:12px;margin:8px 0 0">
+        A customer's open ticket (the running balance they owe) can grow up to this amount; beyond it, charges are declined until it's settled. Set to <strong>0</strong> to disable open tickets entirely.
+      </p>
+    </div>
   </div>
 
   <div class="btn-row" style="justify-content:flex-end;margin-top:24px">

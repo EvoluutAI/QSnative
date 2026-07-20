@@ -13,19 +13,19 @@ import androidx.compose.ui.platform.LocalContext
 import java.math.BigInteger
 
 // ------------------------------------------------------------------
-// Keyfob id conversion
+// Tag UID conversion
 // ------------------------------------------------------------------
 
 /**
- * Convert a raw NFC tag id into the decimal "keyfob" id string the backend
- * already knows. This mirrors the legacy timelog SDK byte-for-byte so a wristband
+ * Convert a raw NFC tag id into the decimal "tag UID" string the backend
+ * already knows. This mirrors the legacy timelog SDK byte-for-byte so a tag
  * that was enrolled there resolves to the same id here:
  *
  *   tag bytes -> uppercase hex -> reverse to little-endian
  *             -> parse base-16 BigInteger -> decimal string
  *             -> prepend a single '0' when shorter than 10 chars
  */
-fun keyfobIdFromTagId(tagId: ByteArray): String {
+fun tagUidFromRawId(tagId: ByteArray): String {
     if (tagId.isEmpty()) return ""
     val hex = buildString { tagId.forEach { append("%02X".format(it)) } }
     val littleEndian = reverseHex(hex)
@@ -59,7 +59,7 @@ fun nfcState(ctx: Context): NfcState {
 
 /**
  * Arms NFC reader mode while [active] is true and the host activity is composed.
- * On a successful read, [onTag] is invoked on the main thread with the keyfob id.
+ * On a successful read, [onTag] is invoked on the main thread with the tag UID.
  * Reader mode is torn down automatically when [active] flips to false or the
  * composable leaves the tree.
  */
@@ -78,7 +78,7 @@ fun NfcReaderEffect(
             onDispose { }
         } else {
             val callback = NfcAdapter.ReaderCallback { tag: Tag ->
-                val id = keyfobIdFromTagId(tag.id)
+                val id = tagUidFromRawId(tag.id)
                 // Reader callbacks arrive on a binder thread — hop to the UI thread.
                 activity.runOnUiThread { latestOnTag(id) }
             }

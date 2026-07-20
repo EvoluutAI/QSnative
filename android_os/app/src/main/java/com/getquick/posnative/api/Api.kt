@@ -96,6 +96,22 @@ data class ItemDto(
     val active: Int = 1,
 )
 
+// ---------- Sync (what-changed poll) ----------
+
+@JsonClass(generateAdapter = true)
+data class SyncVersions(
+    val catalog: String? = null,
+    val customers: String? = null,
+    val accounts: String? = null,
+    val staff: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class SyncVersionResponse(
+    val server_time: String? = null,
+    val versions: SyncVersions = SyncVersions(),
+)
+
 @JsonClass(generateAdapter = true)
 data class SyncBatch(val transactions: List<TxDto>)
 
@@ -151,7 +167,7 @@ data class ErrorResponse(val error: String, val detail: String? = null)
 
 // ---------- Customer profiles ----------
 
-/** The profile bound to a keyfob. Null on an account means the wristband has no profile yet. */
+/** The profile bound to a tag. Null on an account means the tag has no profile yet. */
 @JsonClass(generateAdapter = true)
 data class CustomerDto(
     val id: Int,
@@ -165,7 +181,7 @@ data class CustomerDto(
 
 @JsonClass(generateAdapter = true)
 data class EnrollAccountDto(
-    val keyfob: String,
+    val tag_uid: String,
     val balance_cents: Int = 0,
     val active: Boolean = true,
 )
@@ -177,13 +193,13 @@ data class EnrollResponse(
     val account: EnrollAccountDto,
 )
 
-/** One row in the "Assign to Customer" picker. has_band = already holds an active wristband. */
+/** One row in the "Assign to Customer" picker. has_tag = already holds an active tag. */
 @JsonClass(generateAdapter = true)
 data class CustomerListItem(
     val id: Int,
     val name: String,
     val phone: String? = null,
-    val has_band: Boolean = false,
+    val has_tag: Boolean = false,
 )
 
 @JsonClass(generateAdapter = true)
@@ -193,7 +209,7 @@ data class CustomerListResponse(
 
 @JsonClass(generateAdapter = true)
 data class AssignRequest(
-    val keyfob: String,
+    val tag_uid: String,
     val customer_id: Int,
 )
 
@@ -201,7 +217,7 @@ data class AssignRequest(
 data class AssignResponse(
     val ok: Boolean = false,
     val customer: CustomerDto? = null,
-    val error: String? = null,   // "band_taken" | "customer_already_has_band" | "customer_not_found"
+    val error: String? = null,   // "tag_taken" | "customer_already_has_tag" | "customer_not_found"
 )
 
 // ---------- Settings ----------
@@ -215,23 +231,23 @@ data class SettingsUpdateResponse(
     val topup_denominations_cents: List<Int> = emptyList(),
 )
 
-// ---------- Stored-value wristbands (RFID keyfob) ----------
+// ---------- Stored-value tags (RFID tag) ----------
 
 @JsonClass(generateAdapter = true)
 data class AccountDto(
     val found: Boolean = true,
-    val keyfob: String,
+    val tag_uid: String,
     val holder_name: String? = null,
     val balance_cents: Int = 0,
-    val points_balance: Int = 0,      // loyalty points on the wristband
-    val outstanding_cents: Int = 0,   // > 0 when the band is running a tab (owes)
+    val points_balance: Int = 0,      // loyalty points on the tag
+    val outstanding_cents: Int = 0,   // > 0 when the tag is running a tab (owes)
     val active: Boolean = true,
     val customer: CustomerDto? = null,
 )
 
 @JsonClass(generateAdapter = true)
 data class TopUpRequest(
-    val keyfob: String,
+    val tag_uid: String,
     val amount_cents: Int,
     val holder_name: String? = null,
     val note: String? = null,
@@ -240,7 +256,7 @@ data class TopUpRequest(
 @JsonClass(generateAdapter = true)
 data class TopUpResponse(
     val ok: Boolean = true,
-    val keyfob: String,
+    val tag_uid: String,
     val holder_name: String? = null,
     val amount_cents: Int,
     val balance_cents: Int,
@@ -261,23 +277,55 @@ data class LedgerEntryDto(
 )
 
 @JsonClass(generateAdapter = true)
-data class WristbandLedgerResponse(
-    val keyfob: String,
+data class PointsEntryDto(
+    val id: Int,
+    val type: String,                 // earn | redeem | spend | adjustment
+    val points_delta: Int,            // signed: + earned, − redeemed
+    val points_after: Int = 0,
+    val label: String? = null,        // activity or reward name (or note)
+    val staff: String? = null,
+    val created_at: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TagLedgerResponse(
+    val tag_uid: String,
     val found: Boolean = false,
     val holder_name: String? = null,
     val balance_cents: Int = 0,
-    val points_balance: Int = 0,      // loyalty points on the wristband
-    val outstanding_cents: Int = 0,   // > 0 when the band is running a tab (owes)
+    val points_balance: Int = 0,      // loyalty points on the tag
+    val outstanding_cents: Int = 0,   // > 0 when the tag is running a tab (owes)
     val total_entries: Int = 0,       // full activity count; entries[] may be a slice
     val customer: CustomerDto? = null,
     val entries: List<LedgerEntryDto> = emptyList(),
+    val points_entries: List<PointsEntryDto> = emptyList(),  // loyalty history (earn/redeem/adjust)
+    val total_points_entries: Int = 0,                       // full points count (slice cap 200)
+)
+
+// ---------- Open tickets (server-backed unpaid tabs) ----------
+
+/** One customer's open ticket — a tag running a tab. outstanding_cents is what they owe. */
+@JsonClass(generateAdapter = true)
+data class OpenTicketDto(
+    val tag_uid: String,
+    val customer: CustomerDto? = null,
+    val holder_name: String? = null,
+    val outstanding_cents: Int = 0,
+    val updated_at: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class OpenTicketsResponse(
+    val open_tickets: List<OpenTicketDto> = emptyList(),
+    val count: Int = 0,
+    val total_outstanding_cents: Int = 0,
 )
 
 // ---------- Loyalty points ----------
 
 @JsonClass(generateAdapter = true)
 data class EarnRequest(
-    val keyfob: String,
+    val tag_uid: String,
     val activity_id: Int,
     val note: String? = null,
 )
@@ -285,7 +333,7 @@ data class EarnRequest(
 @JsonClass(generateAdapter = true)
 data class EarnResponse(
     val ok: Boolean = false,
-    val keyfob: String? = null,
+    val tag_uid: String? = null,
     val activity_id: Int = 0,
     val activity_name: String? = null,
     val points_awarded: Int = 0,
@@ -295,7 +343,7 @@ data class EarnResponse(
 
 @JsonClass(generateAdapter = true)
 data class RedeemRequest(
-    val keyfob: String,
+    val tag_uid: String,
     val reward_id: Int,
     val note: String? = null,
 )
@@ -303,7 +351,7 @@ data class RedeemRequest(
 @JsonClass(generateAdapter = true)
 data class RedeemResponse(
     val ok: Boolean = false,
-    val keyfob: String? = null,
+    val tag_uid: String? = null,
     val reward_id: Int = 0,
     val reward_name: String? = null,
     val points_spent: Int = 0,
@@ -313,7 +361,7 @@ data class RedeemResponse(
 
 @JsonClass(generateAdapter = true)
 data class SpendPointsRequest(
-    val keyfob: String,
+    val tag_uid: String,
     val points: Int,
     val transaction_id: String,
     val note: String? = null,
@@ -323,16 +371,16 @@ data class SpendPointsRequest(
 data class SpendPointsResponse(
     val ok: Boolean = false,
     val already: Boolean = false,
-    val keyfob: String? = null,
+    val tag_uid: String? = null,
     val points_spent: Int = 0,
     val points_balance: Int = 0,
     val value_cents: Int = 0,         // cash value applied to the sale
-    val error: String? = null,        // "wristband_not_found" | "insufficient_points"
+    val error: String? = null,        // "tag_not_found" | "insufficient_points"
 )
 
 @JsonClass(generateAdapter = true)
 data class ChargeRequest(
-    val keyfob: String,
+    val tag_uid: String,
     val amount_cents: Int,
     val transaction_id: String,
     val note: String? = null,
@@ -340,7 +388,7 @@ data class ChargeRequest(
 
 @JsonClass(generateAdapter = true)
 data class VoidRequest(
-    val keyfob: String,
+    val tag_uid: String,
     val ledger_id: Int,
     val reason: String? = null,
 )
@@ -357,10 +405,10 @@ data class VoidResponse(
 @JsonClass(generateAdapter = true)
 data class ChargeResponse(
     val ok: Boolean,
-    val keyfob: String? = null,
+    val tag_uid: String? = null,
     val amount_cents: Int = 0,
     val balance_cents: Int = 0,
-    val error: String? = null,      // "insufficient_funds" | "wristband_not_found" | "wristband_inactive"
+    val error: String? = null,      // "insufficient_funds" | "tag_not_found" | "tag_inactive"
     val already: Boolean = false,   // true if this sale was already charged
 )
 
@@ -373,20 +421,26 @@ interface Api {
     @GET("catalog/index.php")
     suspend fun catalog(@Query("since") since: String? = null): CatalogResponse
 
+    @GET("sync/version.php")
+    suspend fun syncVersion(): SyncVersionResponse
+
     @POST("sync/transactions.php")
     suspend fun syncTransactions(@Body batch: SyncBatch): SyncResponse
 
     @GET("health.php")
     suspend fun health(): HealthResponse
 
-    @GET("accounts/by_keyfob.php")
-    suspend fun accountByKeyfob(@Query("keyfob") keyfob: String): AccountDto
+    @GET("accounts/by_tag.php")
+    suspend fun accountByTag(@Query("tag_uid") tagUid: String): AccountDto
 
     @GET("accounts/ledger.php")
-    suspend fun wristbandLedger(
-        @Query("keyfob") keyfob: String,
+    suspend fun tagLedger(
+        @Query("tag_uid") tagUid: String,
         @Query("limit") limit: Int? = null,
-    ): WristbandLedgerResponse
+    ): TagLedgerResponse
+
+    @GET("accounts/open_tickets.php")
+    suspend fun openTickets(): OpenTicketsResponse
 
     @POST("accounts/topup.php")
     suspend fun topUp(@Body req: TopUpRequest): TopUpResponse
@@ -415,7 +469,7 @@ interface Api {
     @Multipart
     @POST("customers/enroll.php")
     suspend fun enrollCustomer(
-        @Part("keyfob") keyfob: RequestBody,
+        @Part("tag_uid") tagUid: RequestBody,
         @Part("name") name: RequestBody,
         @Part("email") email: RequestBody?,
         @Part("phone") phone: RequestBody?,
@@ -465,7 +519,10 @@ class ApiClient(private val session: SessionStore) {
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .addInterceptor(authInterceptor)
         .addInterceptor(log)
-        .connectTimeout(15, TimeUnit.SECONDS)
+        // On a LAN POS a connect that takes >5 s is effectively down. A short connect timeout
+        // bounds an outage poll to ~5 s (so the offline signal is snappy) and makes every failed
+        // call surface faster; read/write stay 30 s for the larger catalog payloads.
+        .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()

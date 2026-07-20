@@ -1,25 +1,22 @@
 package com.getquick.posnative.ui.pos
 
 /**
- * Process-scoped hand-off between POS and Checkout.
- * Also tracks an active ticket id so checkout can close the ticket on completion.
+ * Process-scoped hand-off of the cart between POS and Checkout. Just the lines — a cart
+ * is charged to a tag at checkout (growing that customer's open ticket); there is no
+ * local parked-ticket concept anymore.
  */
 object CartBridge {
     @Volatile var lines: List<CartLine> = emptyList()
-    @Volatile var ticketId: String? = null      // null = ad-hoc cart; non-null = resumed from a ticket
 
-    fun stash(items: List<CartLine>, fromTicketId: String? = null) {
+    fun stash(items: List<CartLine>) {
         lines = items
-        ticketId = fromTicketId
     }
 
     fun take(): List<CartLine> {
         val l = lines
         lines = emptyList()
-        ticketId = null
         return l
     }
 
     fun peek(): List<CartLine> = lines
-    fun peekTicketId(): String? = ticketId
 }

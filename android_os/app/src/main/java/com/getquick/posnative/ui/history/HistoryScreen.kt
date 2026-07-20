@@ -105,7 +105,7 @@ fun HistoryScreen(onBack: () -> Unit) {
                 count = ui.totals.count,
                 gross = ui.totals.gross,
                 cash = ui.totals.cash,
-                band = ui.totals.band,
+                tag = ui.totals.tag,
                 currency = currency,
             )
         }
@@ -162,7 +162,7 @@ private fun PeriodChip(label: String, active: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SummaryCard(count: Int, gross: Int, cash: Int, band: Int, currency: String) {
+private fun SummaryCard(count: Int, gross: Int, cash: Int, tag: Int, currency: String) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -196,7 +196,7 @@ private fun SummaryCard(count: Int, gross: Int, cash: Int, band: Int, currency: 
             ) {
                 MiniStat(icon = Icons.Outlined.AttachMoney, label = "Cash", value = cash.formatMoney(),
                     modifier = Modifier.weight(1f))
-                MiniStat(icon = Icons.Outlined.Contactless, label = "Band", value = band.formatMoney(),
+                MiniStat(icon = Icons.Outlined.Contactless, label = "Tag", value = tag.formatMoney(),
                     modifier = Modifier.weight(1f))
             }
         }
@@ -270,6 +270,11 @@ private fun SaleCard(
                     )
                     Spacer(Modifier.width(8.dp))
                     PaymentTag(sale.paymentType)
+                    val owed = sale.tabOwedAfterCents
+                    if (owed != null && owed > 0) {
+                        Spacer(Modifier.width(6.dp))
+                        TabChip(owed)
+                    }
                 }
                 Spacer(Modifier.height(2.dp))
                 Row {
@@ -384,7 +389,7 @@ private fun SaleCard(
 private fun PaymentTag(method: String) {
     val (color, label) = when (method) {
         "cash" -> Good to "CASH"
-        "rfid" -> Primary to "BAND"
+        "rfid" -> Primary to "TAG"
         else -> Mute to method.uppercase()
     }
     Box(
@@ -394,6 +399,19 @@ private fun PaymentTag(method: String) {
             .padding(horizontal = 8.dp, vertical = 2.dp),
     ) {
         Text(label, color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun TabChip(owedCents: Int) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Bad.copy(alpha = 0.12f))
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    ) {
+        Text("Open ticket · owes ${owedCents.formatMoney()}", color = Bad,
+            fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
 }
 

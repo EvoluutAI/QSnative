@@ -52,10 +52,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -68,7 +66,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,9 +75,6 @@ import coil.compose.AsyncImage
 import coil.decode.SvgDecoder
 import coil.request.ImageRequest
 import com.getquick.posnative.db.ItemEntity
-import com.getquick.posnative.nfc.NfcReaderEffect
-import com.getquick.posnative.nfc.NfcState
-import com.getquick.posnative.nfc.nfcState
 import com.getquick.posnative.sl
 import com.getquick.posnative.ui.theme.Bad
 import com.getquick.posnative.ui.theme.Ink
@@ -92,7 +86,6 @@ import com.getquick.posnative.ui.theme.Paper2
 import com.getquick.posnative.ui.theme.PaperSurf
 import com.getquick.posnative.ui.theme.Good
 import com.getquick.posnative.ui.theme.Primary
-import com.getquick.posnative.ui.theme.PrimaryWash
 import com.getquick.posnative.util.formatMoney
 import kotlinx.coroutines.launch
 
@@ -100,14 +93,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun PosScreen(
     onCheckout: () -> Unit,
+    onPark: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenTickets: () -> Unit,
     onOpenTopUp: () -> Unit,
     onSignedOut: () -> Unit,
-    onEnroll: (String) -> Unit = {},
-    enrolledKeyfob: String? = null,
-    onEnrolledHandled: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val vm: PosVm = viewModel(factory = PosVm.Factory(ctx, ctx.sl))
@@ -116,18 +107,6 @@ fun PosScreen(
 
     var showCart by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    // Just enrolled a band from the park flow → park the ticket for that customer.
-    LaunchedEffect(enrolledKeyfob) {
-        enrolledKeyfob?.let { vm.parkAfterEnroll(it); onEnrolledHandled() }
-    }
-
-    // Read the customer's band only while the park dialog is waiting for a tap.
-    val nfc = nfcState(ctx)
-    NfcReaderEffect(
-        active = ui.parkState is ParkState.AwaitingTap && nfc == NfcState.READY,
-        onTag = vm::onParkKeyfob,
-    )
 
     Box(
         modifier = Modifier
@@ -147,14 +126,6 @@ fun PosScreen(
                 onSignOut = { vm.signOut(onSignedOut) },
                 refreshing = ui.refreshing,
             )
-
-            // Active ticket banner
-            if (ui.activeTicketName != null) {
-                ActiveTicketBanner(
-                    name = ui.activeTicketName!!,
-                    onClear = vm::clearCart,
-                )
-            }
 
             SearchField(
                 value = ui.search,
@@ -247,7 +218,11 @@ fun PosScreen(
                 onDecrement = { vm.changeQty(it, -1) },
                 onRemove = vm::removeLine,
                 onClear = { vm.clearCart(); showCart = false },
-                onPark = { showCart = false; vm.startPark() },
+                onPark = {
+                    vm.stashCartForPark()
+                    showCart = false
+                    onPark()
+                },
                 onCheckout = {
                     vm.stashCartForCheckout()
                     showCart = false
@@ -255,21 +230,6 @@ fun PosScreen(
                 },
             )
         }
-    }
-
-    // ---- Park-as-ticket: tap the customer's band (enroll if unregistered) ----
-    ui.parkState?.let { state ->
-        ParkDialog(
-            state = state,
-            onDismiss = vm::cancelPark,
-            onCreateProfile = { keyfob -> vm.cancelPark(); onEnroll(keyfob) },
-        )
-    }
-
-    // Brief "parked for X" confirmation.
-    ui.parkedForName?.let { name ->
-        LaunchedEffect(name) { kotlinx.coroutines.delay(1800); vm.clearParkedConfirmation() }
-        ParkedToast(name)
     }
 }
 
@@ -346,8 +306,13 @@ private fun TopBar(
                 }
             }
 
-            IconButton(onClick = onHistory) {
-                Icon(Icons.Outlined.History, contentDescription = "Sales History", tint = Mute)
+            IconButton(onClick = onRefresh, enabled = !refreshing) {
+                if (refreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Mute)
+                } else {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Catalog", tint = Mute)
+                }
             }
 
             Box {
@@ -356,12 +321,12 @@ private fun TopBar(
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
-                        text = { Text(if (refreshing) "Refreshing…" else "Refresh catalog") },
-                        onClick = { menuOpen = false; onRefresh() },
-                        leadingIcon = { Icon(Icons.Outlined.Refresh, null) },
+                        text = { Text("Sales History") },
+                        onClick = { menuOpen = false; onHistory() },
+                        leadingIcon = { Icon(Icons.Outlined.History, null) },
                     )
                     DropdownMenuItem(
-                        text = { Text("Top up wristband") },
+                        text = { Text("Top up tag") },
                         onClick = { menuOpen = false; onTopUp() },
                         leadingIcon = { Icon(Icons.Outlined.Contactless, null) },
                     )
@@ -389,35 +354,8 @@ private fun TopBar(
                 .clickable(onClick = onTopUp),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.Contactless, contentDescription = "Top up wristband",
+            Icon(Icons.Outlined.Contactless, contentDescription = "Top up tag",
                 tint = Color.White, modifier = Modifier.size(24.dp))
-        }
-    }
-}
-
-@Composable
-private fun ActiveTicketBanner(name: String, onClear: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(PrimaryWash)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Outlined.ReceiptLong, contentDescription = null, tint = Primary)
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                "Resumed Ticket",
-                color = Mute,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                style = androidx.compose.ui.text.TextStyle(letterSpacing = 1.sp),
-            )
-            Text(name, color = Primary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-        }
-        TextButton(onClick = onClear) {
-            Text("Clear", color = Mute, fontWeight = FontWeight.Medium, fontSize = 12.sp)
         }
     }
 }
@@ -611,12 +549,6 @@ private fun CartSheet(
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Cart", color = Ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                if (ui.activeTicketName != null) {
-                    Text(
-                        "Ticket · ${ui.activeTicketName}",
-                        color = Primary, fontWeight = FontWeight.Medium, fontSize = 12.sp,
-                    )
-                }
             }
             if (ui.cart.isNotEmpty()) {
                 Text(
@@ -676,28 +608,34 @@ private fun CartSheet(
         Spacer(Modifier.height(14.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Park (secondary)
+            // Park Ticket (secondary) — tap the customer's tag to add this order to their open ticket.
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(1.5f)
                     .height(54.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(PaperSurf)
-                    .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
+                    .border(1.dp, if (ui.cart.isEmpty()) Color(0xFFE2E8F0) else Primary,
+                        RoundedCornerShape(12.dp))
                     .clickable(enabled = ui.cart.isNotEmpty(), onClick = onPark),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Save, contentDescription = null, tint = Ink2)
+                    Icon(
+                        Icons.Outlined.Save, contentDescription = null,
+                        tint = if (ui.cart.isEmpty()) Mute2 else Primary,
+                    )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        if (ui.activeTicketId != null) "Update Ticket" else "Park",
-                        color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                        "Park Ticket",
+                        color = if (ui.cart.isEmpty()) Mute2 else Primary,
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                        maxLines = 1,
                     )
                 }
             }
 
-            // Checkout (primary)
+            // Checkout (primary) — charge now; a short tag runs/extends the open ticket.
             Box(
                 modifier = Modifier
                     .weight(2f)
@@ -771,72 +709,3 @@ private fun QtyStepper(qty: Int, onMinus: () -> Unit, onPlus: () -> Unit) {
     }
 }
 
-// ============================================================
-// PARK DIALOG
-// ============================================================
-
-@Composable
-private fun ParkDialog(
-    state: ParkState,
-    onDismiss: () -> Unit,
-    onCreateProfile: (String) -> Unit,
-) {
-    val unidentified = state as? ParkState.Unidentified
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(if (unidentified != null) "Band not registered" else "Park as Ticket",
-                fontWeight = FontWeight.Bold)
-        },
-        text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                when (state) {
-                    ParkState.AwaitingTap -> {
-                        Box(
-                            modifier = Modifier.size(84.dp).clip(CircleShape).background(PrimaryWash),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Outlined.Contactless, contentDescription = null, tint = Primary,
-                                modifier = Modifier.size(44.dp))
-                        }
-                        Spacer(Modifier.height(16.dp))
-                        Text("Tap the customer's band to park this ticket for them.",
-                            color = Mute, fontSize = 13.sp, textAlign = TextAlign.Center)
-                    }
-                    ParkState.Looking -> {
-                        Spacer(Modifier.height(8.dp))
-                        CircularProgressIndicator(color = Primary)
-                        Spacer(Modifier.height(16.dp))
-                        Text("Reading band…", color = Mute, fontSize = 13.sp)
-                    }
-                    is ParkState.Unidentified -> {
-                        Text(
-                            "Keyfob ${state.keyfob} has no profile. Create one to park a ticket for this customer.",
-                            color = Mute, fontSize = 13.sp, textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            if (unidentified != null) {
-                TextButton(onClick = { onCreateProfile(unidentified.keyfob) }) {
-                    Text("Create profile", fontWeight = FontWeight.Bold, color = Primary)
-                }
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Mute) } },
-        containerColor = PaperSurf,
-    )
-}
-
-@Composable
-private fun ParkedToast(name: String) {
-    Box(Modifier.fillMaxSize().padding(bottom = 28.dp), contentAlignment = Alignment.BottomCenter) {
-        Box(
-            Modifier.clip(RoundedCornerShape(999.dp)).background(Ink).padding(horizontal = 20.dp, vertical = 12.dp),
-        ) {
-            Text("Parked ticket for $name", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}

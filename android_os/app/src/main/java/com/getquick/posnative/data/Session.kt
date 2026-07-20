@@ -27,10 +27,12 @@ class SessionStore(private val ctx: Context) {
         val BUSINESS  = stringPreferencesKey("business_name")
         val TOPUP_DENOMS = stringPreferencesKey("topup_denominations_cents")
         val CENTS_PER_POINT = intPreferencesKey("cents_per_point")
+        val TAB_LIMIT = intPreferencesKey("tab_limit_cents")
     }
 
     companion object {
         val DEFAULT_DENOMS = listOf(500, 1000, 2500, 5000, 10000)  // $5 / $10 / $25 / $50 / $100
+        const val DEFAULT_TAB_LIMIT = 20000  // $200 — matches the server's TAB_LIMIT_DEFAULT
     }
 
     val tokenFlow:    Flow<String?> = ctx.dataStore.data.map { it[K.TOKEN] }
@@ -51,6 +53,9 @@ class SessionStore(private val ctx: Context) {
     /** Cents one loyalty point is worth at checkout. Defaults to 1 until the first catalog refresh. */
     val centsPerPointFlow: Flow<Int> = ctx.dataStore.data.map { (it[K.CENTS_PER_POINT] ?: 1).coerceAtLeast(1) }
 
+    /** Max a customer may owe (the outstanding cap), in cents. Defaults to $200 until the first sync. */
+    val tabLimitCentsFlow: Flow<Int> = ctx.dataStore.data.map { (it[K.TAB_LIMIT] ?: DEFAULT_TAB_LIMIT).coerceAtLeast(0) }
+
     suspend fun token():  String? = tokenFlow.first()
     suspend fun userId(): Int     = userIdFlow.first() ?: 0
     suspend fun userName(): String = userNameFlow.first() ?: ""
@@ -59,6 +64,7 @@ class SessionStore(private val ctx: Context) {
     suspend fun currency(): String = currencyFlow.first()
     suspend fun denominations(): List<Int> = denominationsFlow.first()
     suspend fun centsPerPoint(): Int = centsPerPointFlow.first()
+    suspend fun tabLimitCents(): Int = tabLimitCentsFlow.first()
 
     private fun parseDenoms(csv: String?): List<Int> {
         if (csv.isNullOrBlank()) return DEFAULT_DENOMS
@@ -89,6 +95,7 @@ class SessionStore(private val ctx: Context) {
             settings["business_name"]?.let { prefs[K.BUSINESS] = it }
             settings["topup_denominations_cents"]?.let { prefs[K.TOPUP_DENOMS] = it }
             settings["cents_per_point"]?.toIntOrNull()?.let { prefs[K.CENTS_PER_POINT] = it.coerceAtLeast(1) }
+            settings["tab_limit_cents"]?.toIntOrNull()?.let { prefs[K.TAB_LIMIT] = it.coerceAtLeast(0) }
         }
     }
 

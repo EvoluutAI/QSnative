@@ -80,6 +80,8 @@ data class SaleEntity(
     @ColumnInfo(name = "synced") val synced: Boolean = false,
     @ColumnInfo(name = "sync_attempts") val syncAttempts: Int = 0,
     @ColumnInfo(name = "cashier_name") val cashierName: String? = null,
+    /** Amount still owed on the tag right after this sale (a tab); null when the sale left no tab. */
+    @ColumnInfo(name = "tab_owed_after_cents") val tabOwedAfterCents: Int? = null,
 )
 
 /** Sale line item. */
@@ -88,32 +90,6 @@ data class SaleLineEntity(
     @PrimaryKey val id: String,                              // client UUID
     @ColumnInfo(name = "sale_id")  val saleId: String,
     @ColumnInfo(name = "item_id")  val itemId: Int?,
-    @ColumnInfo(name = "name_snapshot")    val nameSnapshot: String,
-    val qty: Int,
-    @ColumnInfo(name = "unit_price_cents") val unitPriceCents: Int,
-    @ColumnInfo(name = "line_total_cents") val lineTotalCents: Int,
-)
-
-/** Open / parked ticket — a held cart tied to a customer's band. Closing converts it to a Sale. */
-@Entity(tableName = "tickets")
-data class TicketEntity(
-    @PrimaryKey val id: String,                              // UUID
-    val name: String,                                         // customer's name (from their profile)
-    val keyfob: String? = null,                              // band the ticket is parked against
-    @ColumnInfo(name = "user_id") val userId: Int,
-    val status: String = "open",                              // open | closed | voided
-    @ColumnInfo(name = "subtotal_cents") val subtotalCents: Int,
-    @ColumnInfo(name = "total_cents")    val totalCents: Int,
-    @ColumnInfo(name = "created_at")     val createdAt: String,
-    @ColumnInfo(name = "updated_at")     val updatedAt: String,
-    val notes: String? = null,
-)
-
-@Entity(tableName = "ticket_lines")
-data class TicketLineEntity(
-    @PrimaryKey val id: String,
-    @ColumnInfo(name = "ticket_id") val ticketId: String,
-    @ColumnInfo(name = "item_id")   val itemId: Int?,
     @ColumnInfo(name = "name_snapshot")    val nameSnapshot: String,
     val qty: Int,
     @ColumnInfo(name = "unit_price_cents") val unitPriceCents: Int,
@@ -217,7 +193,7 @@ interface SaleDao {
           COUNT(*)                                 AS count,
           COALESCE(SUM(total_cents), 0)            AS gross,
           COALESCE(SUM(CASE WHEN payment_type='cash' THEN total_cents ELSE 0 END), 0) AS cash,
-          COALESCE(SUM(CASE WHEN payment_type='rfid' THEN total_cents ELSE 0 END), 0) AS band
+          COALESCE(SUM(CASE WHEN payment_type='rfid' THEN total_cents ELSE 0 END), 0) AS tag
         FROM sales
         WHERE client_created_at >= :sinceIso AND status IN ('paid','partial_refund')
     """)
@@ -228,39 +204,8 @@ data class SalesTotals(
     val count: Int = 0,
     val gross: Int = 0,
     val cash: Int = 0,
-    val band: Int = 0,   // RFID stored-value band sales
+    val tag: Int = 0,   // RFID stored-value tag sales
 )
-
-@Dao
-interface TicketDao {
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertTicket(ticket: TicketEntity)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertLines(lines: List<TicketLineEntity>)
-
-    @Query("DELETE FROM ticket_lines WHERE ticket_id = :ticketId")
-    suspend fun clearLines(ticketId: String)
-
-    @Query("SELECT * FROM tickets WHERE status = 'open' ORDER BY updated_at DESC")
-    fun observeOpen(): Flow<List<TicketEntity>>
-
-    @Query("SELECT COUNT(*) FROM tickets WHERE status = 'open'")
-    fun observeOpenCount(): Flow<Int>
-
-    @Query("SELECT * FROM tickets WHERE id = :id LIMIT 1")
-    suspend fun ticket(id: String): TicketEntity?
-
-    @Query("SELECT * FROM ticket_lines WHERE ticket_id = :id ORDER BY id")
-    suspend fun lines(id: String): List<TicketLineEntity>
-
-    @Query("UPDATE tickets SET status = :status, updated_at = :ts WHERE id = :id")
-    suspend fun setStatus(id: String, status: String, ts: String)
-
-    @Query("DELETE FROM tickets WHERE id = :id")
-    suspend fun delete(id: String)
-}
 
 // ============================================================
 // DATABASE
@@ -274,14 +219,14 @@ interface TicketDao {
         RewardEntity::class,
         SaleEntity::class,
         SaleLineEntity::class,
-        TicketEntity::class,
-        TicketLineEntity::class,
     ],
-    version = 4,   // v4: activities + rewards (loyalty catalogs)
+    version = 7,   // v7: retired the local parked-ticket store (tickets/ticket_lines dropped);
+                   //     Open Tickets are now the server-side tab (GET /accounts/open_tickets).
+                   // v6: SaleEntity.tabOwedAfterCents (tab owed after an RFID sale)
+                   // v5: device-neutral tag rename
     exportSchema = false,
 )
 abstract class AppDb : RoomDatabase() {
     abstract fun catalogDao(): CatalogDao
     abstract fun saleDao(): SaleDao
-    abstract fun ticketDao(): TicketDao
 }

@@ -36,8 +36,8 @@ try {
     $pdo->prepare("UPDATE customers SET name = ?, email = ?, phone = ?, photo_url = ?, contactable = ? WHERE id = ?")
         ->execute([$name, $email, $phone, $photoUrl, $contactable, $customerId]);
 
-    // holder_name is a denormalized mirror — keep every linked fob in step.
-    $pdo->prepare("UPDATE wristband_accounts SET holder_name = ? WHERE customer_id = ?")
+    // holder_name is a denormalized mirror — keep every linked tag in step.
+    $pdo->prepare("UPDATE tag_accounts SET holder_name = ? WHERE customer_id = ?")
         ->execute([$name, $customerId]);
 
     $pdo->commit();

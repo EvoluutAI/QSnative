@@ -1,18 +1,18 @@
 <?php
-// POST /customers/assign — link an EXISTING customer to a wristband (by keyfob).
-// Body (JSON): { keyfob, customer_id }
+// POST /customers/assign — link an EXISTING customer to a tag (by tag_uid).
+// Body (JSON): { tag_uid, customer_id }
 // Business-rule failures return HTTP 200 with {ok:false, error}. A customer may hold only
-// ONE active wristband. Mirrors admin/customers.php link_fob + the one-band rule; unlike
+// ONE active tag. Mirrors admin/customers.php link_tag + the one-tag rule; unlike
 // enroll.php it does NOT create a customer.
 require __DIR__ . '/../_bootstrap.php';
 require_method('POST');
 $me = require_auth();   // any signed-in staff
 
 $body       = json_in();
-$keyfob     = trim((string)($body['keyfob'] ?? ''));
+$tagUid     = trim((string)($body['tag_uid'] ?? ''));
 $customerId = (int)($body['customer_id'] ?? 0);
 
-if (!preg_match('/^\d{1,32}$/', $keyfob)) json_err('invalid_keyfob', 400);
+if (!preg_match('/^\d{1,32}$/', $tagUid)) json_err('invalid_tag_uid', 400);
 if ($customerId <= 0) json_err('invalid_customer_id', 400);
 
 $cust = customer_by_id($customerId);
@@ -22,49 +22,49 @@ $pdo = db();
 try {
     $pdo->beginTransaction();
 
-    // Lock the target band (if a row exists yet).
-    $sel = $pdo->prepare("SELECT id, customer_id FROM wristband_accounts WHERE keyfob = ? FOR UPDATE");
-    $sel->execute([$keyfob]);
-    $band = $sel->fetch();
+    // Lock the target tag (if a row exists yet).
+    $sel = $pdo->prepare("SELECT id, customer_id FROM tag_accounts WHERE tag_uid = ? FOR UPDATE");
+    $sel->execute([$tagUid]);
+    $tag = $sel->fetch();
 
     // Already owned by a DIFFERENT customer? (re-linking to the same one is a no-op success)
-    if ($band && (int)$band['customer_id'] > 0 && (int)$band['customer_id'] !== $customerId) {
+    if ($tag && (int)$tag['customer_id'] > 0 && (int)$tag['customer_id'] !== $customerId) {
         $pdo->rollBack();
-        json_out(['ok' => false, 'error' => 'band_taken', 'keyfob' => $keyfob]);
+        json_out(['ok' => false, 'error' => 'tag_taken', 'tag_uid' => $tagUid]);
     }
 
-    // One-band rule: does this customer already hold a DIFFERENT active band?
-    $has = $pdo->prepare("SELECT keyfob FROM wristband_accounts
-        WHERE customer_id = ? AND active = 1 AND keyfob <> ? LIMIT 1");
-    $has->execute([$customerId, $keyfob]);
+    // One-tag rule: does this customer already hold a DIFFERENT active tag?
+    $has = $pdo->prepare("SELECT tag_uid FROM tag_accounts
+        WHERE customer_id = ? AND active = 1 AND tag_uid <> ? LIMIT 1");
+    $has->execute([$customerId, $tagUid]);
     if ($other = $has->fetch()) {
         $pdo->rollBack();
-        json_out(['ok' => false, 'error' => 'customer_already_has_band',
-            'keyfob' => $keyfob, 'existing_keyfob' => $other['keyfob']]);
+        json_out(['ok' => false, 'error' => 'customer_already_has_tag',
+            'tag_uid' => $tagUid, 'existing_tag_uid' => $other['tag_uid']]);
     }
 
-    // Adopt the existing unowned band, or create the row.
-    if ($band) {
-        $pdo->prepare("UPDATE wristband_accounts SET customer_id = ?, holder_name = ? WHERE id = ?")
-            ->execute([$customerId, $cust['name'], (int)$band['id']]);
+    // Adopt the existing unowned tag, or create the row.
+    if ($tag) {
+        $pdo->prepare("UPDATE tag_accounts SET customer_id = ?, holder_name = ? WHERE id = ?")
+            ->execute([$customerId, $cust['name'], (int)$tag['id']]);
     } else {
-        $pdo->prepare("INSERT INTO wristband_accounts (keyfob, customer_id, holder_name, balance_cents) VALUES (?, ?, ?, 0)")
-            ->execute([$keyfob, $customerId, $cust['name']]);
+        $pdo->prepare("INSERT INTO tag_accounts (tag_uid, customer_id, holder_name, balance_cents) VALUES (?, ?, ?, 0)")
+            ->execute([$tagUid, $customerId, $cust['name']]);
     }
     $pdo->commit();
 
-    audit((int)$me['user_id'], $me['device_id'], 'customer_assign_fob', 'customer', (string)$customerId,
-        ['keyfob' => $keyfob]);
+    audit((int)$me['user_id'], $me['device_id'], 'customer_assign_tag', 'customer', (string)$customerId,
+        ['tag_uid' => $tagUid]);
 
-    $acct = $pdo->prepare("SELECT balance_cents, points_balance, active FROM wristband_accounts WHERE keyfob = ? LIMIT 1");
-    $acct->execute([$keyfob]);
+    $acct = $pdo->prepare("SELECT balance_cents, points_balance, active FROM tag_accounts WHERE tag_uid = ? LIMIT 1");
+    $acct->execute([$tagUid]);
     $a = $acct->fetch();
 
     json_out([
         'ok'       => true,
         'customer' => customer_full($cust),
         'account'  => [
-            'keyfob'         => $keyfob,
+            'tag_uid'        => $tagUid,
             'balance_cents'  => (int)$a['balance_cents'],
             'points_balance' => (int)$a['points_balance'],
             'active'         => (int)$a['active'] === 1,

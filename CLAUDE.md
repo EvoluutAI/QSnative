@@ -1,13 +1,13 @@
 # GetQuick Native POS
 
-A point-of-sale system in three parts, built around **stored-value RFID wristbands** (keyfobs):
-customers preload money onto a wristband and spend it at the counter, and gather **loyalty
-points** by doing activities (redeemable for rewards or spendable like money at checkout).
+A point-of-sale system in three parts, built around **stored-value RFID tags** (tag UIDs):
+customers preload money onto a tag and spend it at the counter, and gather **loyalty
+points** by doing activities (redeemable for rewards; **not** a payment tender at checkout).
 
 | Directory | What it is |
 |---|---|
 | `api/` | PHP REST API (no framework, no Composer). The only backend. |
-| `admin/` | PHP server-rendered web admin (menu/wristbands/activities/rewards/staff/customers/settings). |
+| `admin/` | PHP server-rendered web admin (menu/tags/activities/rewards/staff/customers/settings). |
 | `android_os/` | Kotlin + Jetpack Compose POS client. Talks to `api/`. |
 | `db/` | Schema + seed SQL + additive migrations — hand-maintained (no migration tool). |
 
@@ -23,12 +23,14 @@ they run as root, so `mysql.server start` from the shell fails with a permission
 MYSQL=/Applications/XAMPP/xamppfiles/bin/mysql
 SOCK=/Applications/XAMPP/xamppfiles/var/mysql/mysql.sock
 $MYSQL -uroot --socket=$SOCK -e "CREATE DATABASE IF NOT EXISTS getquick_native CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-cd db && for f in schema.sql seed_users.sql seed_restaurant.sql wristband_accounts.sql \
+cd db && for f in schema.sql seed_users.sql seed_restaurant.sql tag_accounts.sql \
                   customer_profiles.sql remove_card_payments.sql points.sql; do
   $MYSQL -uroot --socket=$SOCK getquick_native < "$f"
 done
 # Upgrading an existing DB created before the rename? Run this once (idempotent):
-#   $MYSQL -uroot --socket=$SOCK getquick_native < db/rename_card_to_wristband.sql
+#   $MYSQL -uroot --socket=$SOCK getquick_native < db/rename_wristband_to_tag.sql
+# A card-era DB chains the upgrades: card -> wristband -> tag, so run
+#   db/rename_card_to_wristband.sql first, then db/rename_wristband_to_tag.sql.
 ```
 
 - Admin panel: <http://localhost/evoluut/QSnative/admin/>
@@ -59,17 +61,21 @@ The **admin panel rejects the cashier PIN** — `admin/login.php` filters to
   what makes the Android offline queue safe to retry. `accounts/charge` is likewise
   idempotent by `transaction_id`. Preserve both.
 
-## Wristbands, customers, points & the money model
+## Tags, customers, points & the money model
 
-- A **wristband** (`wristband_accounts`, keyed by the decimal `keyfob` id read from the tag) holds a
-  signed `balance_cents`. **Positive = prepaid credit; negative = an outstanding tab.**
-- **Tabs:** `accounts/charge` lets a wristband go negative down to `settings.tab_limit_cents`
-  (default `20000` = $200); beyond that it returns `tab_limit_reached`. The negative amount
-  is the customer's outstanding; a top-up pays it down. `outstanding_cents` (= `max(0,-balance)`)
-  is returned by `by_keyfob`, `ledger`, `charge`, `void`.
-- **`wristband_ledger`** is the append-only money history: `type ∈ (topup, charge, adjustment, refund)`,
+- A **tag** (`tag_accounts`, keyed by the decimal `tag_uid` id read from the tag) holds a
+  signed `balance_cents`. **Positive = prepaid credit; negative = an open ticket (an unpaid tab).**
+- **Open tickets / the cap:** `accounts/charge` lets a tag go negative down to
+  `settings.tab_limit_cents` (default `20000` = $200; `0` disables open tickets); beyond that it returns
+  `tab_limit_reached`. The negative amount is what the customer owes (their open ticket); a top-up pays it down.
+  (Internal identifiers keep the older `tab_*` names — `tab_limit_cents`, `tab_limit_reached`, `tabOwedAfterCents`.)
+  `outstanding_cents` (= `max(0,-balance)`) is returned by `by_tag`, `ledger`, `charge`, `void`.
+  The cap is edited in the admin **Settings → "Open-ticket cap"** (a dollars field) and rides
+  the `catalog` `settings` map down to the app, which **also enforces it client-side**: the checkout
+  `overCap` guard blocks charging a tag already over the cap.
+- **`tag_ledger`** is the append-only money history: `type ∈ (topup, charge, adjustment, refund)`,
   signed `amount_cents`, `balance_after_cents`, optional `transaction_id`.
-- **Loyalty points** live alongside the money on the same wristband: `wristband_accounts.points_balance`
+- **Loyalty points** live alongside the money on the same tag: `tag_accounts.points_balance`
   (whole integers, never cents) + an append-only **`points_ledger`** (`type ∈ (earn, redeem, spend,
   adjustment)`, signed `points_delta`, `points_after`). Customers **earn** points by doing an
   **activity** (`activities` catalog, staff-awarded via `accounts/earn`) or **redeem** them for a
@@ -79,13 +85,13 @@ The **admin panel rejects the cashier PIN** — `admin/login.php` filters to
   `spend` ledger type and `settings.cents_per_point` remain only for historical rows.) Points and
   funds never mix balances.
 - **Customers** (`customers`: name/email/phone/`photo_url`/`active`/`contactable`) are profiles.
-  A wristband links to one via `wristband_accounts.customer_id`. **One band per customer** is enforced
-  in app logic (`customers/assign` + admin `link_fob`, counting only `active=1` bands); the schema
-  itself has no unique constraint, so a deactivated band doesn't block re-issue. Bands are bound by
-  **tapping** on the app: unassigned band → **Assign to Customer** (pick existing, `customers/assign`)
+  A tag links to one via `tag_accounts.customer_id`. **One tag per customer** is enforced
+  in app logic (`customers/assign` + admin `link_tag`, counting only `active=1` tags); the schema
+  itself has no unique constraint, so a deactivated tag doesn't block re-issue. Tags are bound by
+  **tapping** on the app: unassigned tag → **Assign to Customer** (pick existing, `customers/assign`)
   or **Enroll customer** (new, CameraX photo, `customers/enroll`). The admin (`admin/customer.php`
-  profile) can link an existing customer to a *spare* band via a dropdown (no keyfob typing) and
-  remove a band; `admin/customers.php` no longer types keyfobs.
+  profile) can link an existing customer to a *spare* tag via a dropdown (no tag UID typing) and
+  remove a tag; `admin/customers.php` no longer types tag UIDs.
 - **`contactable`** is a marketing opt-in captured at enrollment. The broadcast/messaging feature
   that consumes it is **not built yet** — only consent capture exists.
 
@@ -111,22 +117,31 @@ re-injects it via `RewriteRule`, so **mod_rewrite must be on**. `api/.htaccess` 
 extensionless paths: `/api/auth/login` → `api/auth/login.php`.
 
 Endpoints:
-- `health`, `auth/{login,logout}`, `catalog/` (its `settings` map carries `topup_denominations_cents`
-  and `cents_per_point` to the app, plus the `activities` + `rewards` catalogs), `sync/transactions`,
-  `receipts/email`, `reports/daily`.
-- `accounts/{by_keyfob,ledger,topup,charge,void}` — `by_keyfob`/`ledger` embed the `customer`
+- `health`, `auth/{login,logout}`, `catalog/` (its `settings` map carries `topup_denominations_cents`,
+  `cents_per_point` **and `tab_limit_cents`** to the app, plus the `activities` + `rewards` catalogs),
+  `sync/transactions`, `sync/version`, `receipts/email`, `reports/daily`.
+- `sync/version` (GET, any auth) — a cheap **"what-changed" poll**: returns opaque md5 tokens
+  `{versions:{catalog,customers,accounts,staff}}` built from per-domain `MAX(updated_at)`+`COUNT(*)`
+  (append-only `tag_ledger`/`points_ledger` use `MAX(id)`). The app polls this and only re-pulls the
+  full `/catalog` when the `catalog` token changes — see the Android `SyncManager` below.
+- `accounts/{by_tag,ledger,topup,charge,void}` — `by_tag`/`ledger` embed the `customer`
   object + `outstanding_cents` + `points_balance`; `ledger` also returns `total_entries` and honours `?limit=`.
   `topup` accepts any positive amount (denominations are just the app's quick buttons).
-  `void` (manager/admin) reverses a charge by `ledger_id`, crediting the band back.
+  `void` (manager/admin) reverses a charge by `ledger_id`, crediting the tag back.
+- `accounts/open_tickets` (GET, any auth) — every **open ticket** = a customer's unpaid, itemized tab:
+  tags with `balance_cents < 0` → `{tag_uid, customer, holder_name, outstanding_cents, updated_at}`,
+  newest-first, plus `count` + `total_outstanding_cents`. Mirrors the admin dashboard's outstanding
+  query; backs the app's server-backed Open Tickets list + POS badge. Per-ticket line items come from
+  `accounts/ledger` (its itemized charges). An open ticket is settled by topping the tag back to ≥ 0.
 - `accounts/{earn,redeem}` — loyalty points. `earn` awards an `activities` row's
   `points_value` (staff-initiated); `redeem` spends points on a `rewards` row (declines
   `insufficient_points`). Both write append-only `points_ledger` rows and are any-staff auth.
   `accounts/spend_points` is **disabled** (returns `403 points_not_spendable`) — points are not a
   payment tender.
-- `customers/{enroll,update}` — multipart (photo). `customers/` (GET list, `id/name/phone/has_band`,
-  for the app's "Assign to Customer" picker) and `customers/assign` (POST `{keyfob, customer_id}` —
-  link an EXISTING customer to a band; mirrors `link_fob` + the **one-band rule**, declines
-  `band_taken` / `customer_already_has_band`). `settings/update` (manager/admin) — edits
+- `customers/{enroll,update}` — multipart (photo). `customers/` (GET list, `id/name/phone/has_tag`,
+  for the app's "Assign to Customer" picker) and `customers/assign` (POST `{tag_uid, customer_id}` —
+  link an EXISTING customer to a tag; mirrors `link_tag` + the **one-tag rule**, declines
+  `tag_taken` / `customer_already_has_tag`). `settings/update` (manager/admin) — edits
   `topup_denominations_cents`.
 
 ## Admin console (`admin/`)
@@ -138,8 +153,8 @@ provides `h()`, `fmt_money()`, `csrf_token()`/`require_csrf()`, `flash()`,
 `require_admin()` (manager/admin only — cashiers can't reach the panel). One CSS + one JS bundle per page
 (`admin/assets/admin.{css,js}`); page-specific styles/scripts are inlined.
 
-**Edit safeguards (every mutating form on customers/wristbands/profile uses these — in `admin.js`).**
-Bands are issued by *tapping*, never typed, so the admin never asks for a keyfob.
+**Edit safeguards (every mutating form on customers/tags/profile uses these — in `admin.js`).**
+Tags are issued by *tapping*, never typed, so the admin never asks for a tag UID.
 - **Dirty-highlight** — a `form.js-edit` amber-highlights any control whose value changed, tracked via
   `form.elements` so it also covers the detached row-edit forms (inputs in sibling cells linked by the
   `form=` attribute).
@@ -150,19 +165,38 @@ Bands are issued by *tapping*, never typed, so the admin never asks for a keyfob
   `window.confirm()` still guards the catalog delete buttons.)
 - **Clickable rows** — `<tr data-href="…">` navigates on click, ignoring inner links/buttons.
 
-**Pages.** The standalone **Wristbands page was merged into Customers** (it was a near-duplicate roster).
-Band-account admin now lives in the Customers area: `customers.php` — add-a-customer form + an **instructions
-panel** (issue a band by tapping), a **click-through** customer list, an **"Unassigned wristbands"** section
-(bands with no profile, `#unassigned`), and a per-band drill-down at `customers.php?band=<keyfob>`. `customer.php?id=`
-— the profile: editable name/email/phone (highlight+confirm), active/contactable toggles, a **one-band** panel
-(link/Remove a spare band), and an **inline band admin** below the grid for each linked band. The shared
-per-band panel (`_band_detail.php`) renders the **balance/points adjust form** (audited `adjustment` → the
-ledgers) + active toggle + the full **money + points ledger**; it's `include`d by both `customer.php` (assigned
-bands, hidden `back_id`) and the `?band=` drill-down (unassigned bands, hidden `back_band`). All band mutations
-POST to `customers.php` (`adjust_band`/`toggle_band`, plus the existing `update`/`toggle_*`/`link_fob`/`unlink_fob`)
-and redirect back via `back_id`/`back_band`. `activities.php`/`rewards.php` — loyalty catalogs. `settings.php` —
-business k/v incl. `cents_per_point` + `tab_limit_cents` + a top-up-denominations editor. Plus
+**Pages.** The standalone **Tags page was merged into Customers** (it was a near-duplicate roster).
+Tag-account admin now lives in the Customers area: `customers.php` — add-a-customer form + an **instructions
+panel** (issue a tag by tapping), a **click-through** customer list, an **"Unassigned tags"** section
+(tags with no profile, `#unassigned`), and a per-tag drill-down at `customers.php?tag=<tag_uid>`. `customer.php?id=`
+— the profile: editable name/email/phone (highlight+confirm), active/contactable toggles, a **one-tag** panel
+(link/Remove a spare tag), and an **inline "History"** section below the grid for each linked tag. The shared
+per-tag panel (`_tag_detail.php`) is **read-only** — it renders the tag's active toggle + the full **money +
+points ledger** (no balance/points editing; staff can't adjust a tag's stored value from the admin). It's
+`include`d by both `customer.php` (assigned tags, hidden `back_id`) and the `?tag=` drill-down (unassigned
+tags, hidden `back_tag`). The only tag mutation left is `toggle_tag` (POST to `customers.php`, redirects via
+`back_id`/`back_tag`), alongside the existing `update`/`toggle_*`/`link_tag`/`unlink_tag`. `activities.php`/`rewards.php` — loyalty catalogs. `settings.php` — a generic business k/v list
+(`cents_per_point`, receipt header/footer, …) plus two dedicated **dollars** editors (`$`-prefixed):
+**"Open-ticket cap"** (stored as `tab_limit_cents`) and the top-up-denominations editor. Plus
 `items.php`/`categories.php`/`modifiers.php` (menu) and `users.php` (staff).
+`index.php` — the **Dashboard**: a "gross sales today" hero, an at-a-glance stat row (Active Items,
+Categories, Sales Today, **Open Tickets**), a filterable **Transactions** window, an **"Open Tickets"**
+section (every tag currently on an open ticket → customer, phone, tag UID, amount owed, last activity; rows
+link to the profile), a **Redeemed Points** window (below Open Tickets), and Quick Actions. The
+**Redeemed Points** window (a shared partial `admin/_redeemed_points.php`, also included under the rewards
+list on `rewards.php`) lists recent reward redemptions from `points_ledger` (`type='redeem'`) →
+when · customer · tag UID · reward · points · staff; rows link to the profile. Both the **Open Tickets**
+and **Redeemed Points** windows (like Transactions) show **10 rows** with a **"See more"** toggle
+(`?ot_all=1` / `?rp_all=1` — each independent so the three windows expand separately).
+The **Transactions** window unifies paid + owed sales in one table
+(`?tp=` day/week/month/year/all · `?st=` all/paid/owed, via GET so it's server-rendered): each row shows
+the customer + a **Paid** or **Owed $X** badge, where *owed* = the sale's tag charge left the balance
+negative (join `tag_ledger.balance_after_cents < 0` by `transaction_id`); owed rows link to the profile.
+Shows **10 rows** by default with a **"See more"** toggle (`?all=1`) that reveals the full list, and an
+**"Export CSV"** button (far right of the filters) that streams the filtered set as a CSV download
+(`?export=csv`, handled inline before any HTML output; Date/Cashier/Customer/Tag UID/Method/Status/Total/Owed/Reference). A red **"Open ticket · … owed"** badge also shows on `customer.php` /
+`_tag_detail.php` whenever a tag's `balance_cents < 0`, and `_tag_detail.php`'s money ledger now shows the
+**itemized lines** per charge row (joins `transaction_items` like `ledger.php`), matching the app.
 
 ## Android client
 
@@ -171,34 +205,71 @@ is edge-to-edge (`enableEdgeToEdge`, manifest `adjustResize`); `MainActivity` in
 `WindowInsets.navigationBars.union(WindowInsets.ime)` so the soft keyboard never covers content — so
 any screen with input fields must be **scrollable** (`verticalScroll`/`LazyColumn`) and needs no
 per-screen `imePadding`. Retrofit + Moshi in
-`api/Api.kt`, Room in `db/Db.kt` (offline sale queue **+ local parked tickets**), DataStore
-(token, server URL, currency, denominations) in `data/Session.kt`. Dependencies are hand-wired
-in a ServiceLocator in `App.kt` — no DI framework. NFC reader-mode is in `nfc/Nfc.kt`
-(`NfcReaderEffect`), armed on the top-up, checkout, and POS-park screens.
+`api/Api.kt`, Room in `db/Db.kt` (offline sale queue only — the local parked-ticket store was removed),
+DataStore (token, server URL, currency, denominations, `cents_per_point`, **`tab_limit_cents`**) in
+`data/Session.kt`. Dependencies are hand-wired in a ServiceLocator in `App.kt` — no DI framework.
+NFC reader-mode is in `nfc/Nfc.kt` (`NfcReaderEffect`), armed on the top-up and checkout screens.
+
+**Background sync (`data/SyncManager.kt`).** An app-scoped loop, started/stopped by
+`ProcessLifecycleOwner` in `App.kt`, polls `sync/version` every ~7 s while the app is foregrounded,
+re-pulls `/catalog` into Room (and settings into DataStore) when the `catalog` token changes, and
+flushes any queued offline sales each tick. So menu/prices/settings stay fresh across devices with no
+manual refresh — the POS screen's first-load `refresh()` is now just an empty-cache safety net, and the
+POS top bar surfaces **Refresh Catalog** directly (Sales History moved into the ⋮ overflow menu).
 
 Key flows:
-- **Top-up screen** (`ui/topup/`) — tap a wristband → shows money balance (or **Outstanding**, red)
-  **and points balance** + activity (last 10, "See more"). A four-way **`BandMode`** toggle
-  (labelled `Add Credit / Charge / Add Points / Redeem Points`; enum values `ADD_CREDIT / CHARGE /
-  EARN / REDEEM`): Add Credit tops up, Charge debits, **Add Points** (EARN) awards a picked activity's
-  points, **Redeem Points** (REDEEM) spends points on a reward (affordable ones only). Amount via
+- **Top-up screen** (`ui/topup/`) — tap a tag → shows money balance (or **Open ticket**, red)
+  **and points balance** + activity (last 10, "See more"). A three-way **`TagMode`** toggle
+  (labelled `Add Credit / Add Points / Redeem Points`; enum values `ADD_CREDIT / EARN / REDEEM`):
+  Add Credit tops up (also how an **open ticket is settled**), **Add Points** (EARN) awards a picked
+  activity's points, **Redeem Points** (REDEEM) spends points on a reward (affordable ones only).
+  There is **no ad-hoc "Charge" mode** — a tag is only ever debited by the itemized checkout, so an
+  open ticket always has line-item detail (customers are never billed an arbitrary amount). Amount via
   denomination buttons **or** a custom-amount bar. Managers can **Void** a charge from the activity
-  list. An unassigned band shows two options: **Assign to Customer** (searchable picker of existing
-  customers from `customers/`, ones that already hold a band are disabled → `customers/assign`) or
-  **Enroll customer** (create new → `enroll/{keyfob}` screen).
-- **Checkout** (`ui/checkout/`) — Cash or **RFID wristband** only (a short balance runs a tab). The
-  band is charged the **full sale total** (`accounts/charge`, `payment_type = 'rfid'`); a short balance
-  runs a tab up to `settings.tab_limit_cents`. **Points are not a tender here** — there is no "pay with
-  points" panel; customers redeem points for rewards on the Top-up screen instead.
+  list. An unassigned tag shows two options: **Assign to Customer** (searchable picker of existing
+  customers from `customers/`, ones that already hold a tag are disabled → `customers/assign`) or
+  **Enroll customer** (create new → `enroll/{tag_uid}` screen).
+- **Checkout** (`ui/checkout/`) — tap-to-pay on an **RFID tag**. Shows an **itemized cart** + total; tapping a
+  tag shows that customer's **name + Tag UID + balance** in the tap panel (from the account lookup), then a
+  **single "Charge Tag · $X"** button (`CheckoutVm.complete()` → `runSale()`) debits the tag for the
+  **full sale total** (`accounts/charge`, `payment_type = 'rfid'`). A short balance runs the tag negative —
+  that negative balance **is** the customer's open ticket — up to the open-ticket cap. Guards: a tag
+  **over the cap** (`overCap`) is blocked from charging (red warning); a tag with **no customer** shows a
+  **"Not Assigned"** prompt to Assign (customer picker → `customers/assign`) or Enroll before it can be
+  charged. (Checkout itself is a single charge — the old checkout "Add to open ticket" button is gone; the
+  separate **Park Ticket** flow lives on the POS cart, below.) The `pendingSaleId` (charge `transaction_id`)
+  is reset when the scanned tag changes, so a lost-response retry can't replay onto a different tag. The body
+  scrolls with the pay button pinned at the bottom. **Points are not a tender here** — customers redeem points
+  for rewards on the Top-up screen.
 - **Enrollment** (`ui/enroll/`) — CameraX face photo → `customers/enroll`.
-- **Park a ticket** (`ui/pos/`) — band-driven: tap the customer's band; if unregistered, prompt
-  to enroll first, then the ticket auto-parks. Tickets carry `keyfob` and are **local-only** — a
-  Room `tickets`/`ticket_lines` pair with **no server table and no `/api` route**, so they don't
-  sync across devices or show in the admin. `AppDb` is **version 4**, `fallbackToDestructiveMigration()`
-  — a version bump wipes local parked tickets (v4 added the `activities`/`rewards` catalog entities).
+- **Open Tickets screen** (`ui/tickets/`) — **server-backed**: `TicketsVm` loads
+  `GET /accounts/open_tickets`, and each row taps through to that tag's itemized ledger (the Top-up
+  screen, opened via `Routes.topup(tagUid)` preload) where staff settle with **Add Credit**. The POS
+  receipt-icon **badge** counts open tickets from the same endpoint (via `SyncManager.openTicketCount`,
+  refreshed on the accounts version-token change + on POS resume).
+- **Park Ticket** (`ui/park/` — `ParkVm` + `ParkScreen`) — the POS cart sheet has a **"Park Ticket"**
+  button next to **"Checkout"**. Park stashes the cart (without clearing it) and opens the park flow:
+  **tap the customer's tag** → look up their profile + balance → if the tag has **no customer profile**
+  block (assign/enroll first); if they're **at/over the open-ticket cap** (or this cart would push them
+  past it — **all-or-nothing**) block, nothing charged; otherwise **charge the itemized cart to the tag**
+  (`accounts/charge`, cap-enforced) so their **open ticket grows** and a success screen shows the customer
+  **name + Tag UID**, the **itemized list**, the amount charged, and their **new open ticket total**.
+  Because it's the same `accounts/charge` + itemized `SaleEntity` path, a park **is** just a server-side
+  open ticket — it shows immediately in the Open Tickets list/badge + admin + Top-up ledger, and settles
+  via **Add Credit**. On success `ParkVm` signals `PosVm` (`ParkResultBridge`) to clear the charged cart;
+  a **cancelled** park leaves the cart intact. **Checkout is unchanged** (it also charges, running a tab
+  when short). No server or DB changes — park reuses the existing endpoint and tables.
+- **Local parked-cart system was removed earlier.** The old per-device "Park" flow (Room `tickets`/`ticket_lines`,
+  `TicketDao`/`TicketRepo`, `PosVm` park methods, `TicketResumeBridge`, `CartBridge.ticketId`, the POS
+  **Park** button/dialog) is **gone** — an open ticket is now purely the server-side tab (the new Park Ticket
+  above is a fresh, server-backed flow, not the old local one). `AppDb` is **version 7**,
+  `fallbackToDestructiveMigration()` — the v7 bump **drops** the `tickets`/`ticket_lines` tables and (as with
+  any version bump) wipes local Room data: the offline sale queue and any leftover parked tickets. (v6 added
+  `SaleEntity.tabOwedAfterCents`, the amount still owed after a short sale, shown as a red
+  **"Open ticket · owes $X"** chip in Sales History; v5 renamed the tag column `keyfob` → `tagUid`.)
 
 After any tap action the **success screen** shows the new money/points balance and offers **Continue
-to profile** (re-loads this band's view, refreshed) / **Another wristband** / **Done**.
+to profile** (re-loads this tag's view, refreshed) / **Another tag** / **Done**.
 
 The server URL is overridable at runtime (Settings cog on the login screen), which beats editing
 `DEFAULT_BASE_URL` in `app/build.gradle.kts`. That constant is a stale LAN IP (`192.168.108.215`,
@@ -213,22 +284,26 @@ isn't 16 KB page-aligned and trips a compat dialog on 16 KB-page devices/emulato
 
 Still stubbed: the modifier picker (catalog serves modifiers; the cart ignores them), receipt
 printing, and the tablet master-detail layout. **All credit-card payment features were removed**
-(see below) — the only tenders are cash and the stored-value band.
+(see below) — the only tenders are cash and the stored-value tag.
 
 ## Database changes
 
-No migration tool. To change the schema, edit `db/schema.sql` (and `db/wristband_accounts.sql`)
+No migration tool. To change the schema, edit `db/schema.sql` (and `db/tag_accounts.sql`)
 **and** apply the change to your local DB by hand. Additive changes go in a re-runnable
 migration file that mirrors the canonical schema:
 - `db/customer_profiles.sql` — adds `customers.{photo_url,active,contactable}` +
-  `wristband_accounts.customer_id` (FK) and backfills profiles from `holder_name`.
+  `tag_accounts.customer_id` (FK) and backfills profiles from `holder_name`.
 - `db/remove_card_payments.sql` — drops the Stripe/card columns and removes `'card'` from the
   `payment_type` enum (see below).
-- `db/wristband_accounts.sql` — the stored-value wristband tables (`wristband_accounts` +
-  `wristband_ledger`), renamed from the old `card_*` names.
+- `db/tag_accounts.sql` — the stored-value tag tables (`tag_accounts` +
+  `tag_ledger`), renamed from the old `card_*` names.
 - `db/rename_card_to_wristband.sql` — one-shot, idempotent upgrade for DBs created before the
-  rename (guarded `RENAME TABLE` + `DROP`/`ADD INDEX`; MariaDB 10.4-safe).
-- `db/points.sql` — loyalty: `wristband_accounts.points_balance`, the `activities`/`rewards`
+  card→wristband rename (guarded `RENAME TABLE` + `DROP`/`ADD INDEX`; MariaDB 10.4-safe).
+- `db/rename_wristband_to_tag.sql` — one-shot, idempotent upgrade for DBs created before the
+  wristband→tag rename (`wristband_accounts`/`wristband_ledger` → `tag_accounts`/`tag_ledger`,
+  `keyfob` → `tag_uid`, and the renamed indexes/FKs; MariaDB 10.4-safe). A card-era DB chains the
+  two: card → wristband → tag.
+- `db/points.sql` — loyalty: `tag_accounts.points_balance`, the `activities`/`rewards`
   catalogs, the append-only `points_ledger`, and the `cents_per_point` setting.
 
 Seed files are re-runnable (`ON DUPLICATE KEY UPDATE`); `schema.sql` is not necessarily.

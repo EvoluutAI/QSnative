@@ -1,6 +1,6 @@
 -- Remove credit/debit card payment infrastructure.
--- The stored-value keyfob WRISTBANDS (wristband_accounts / wristband_ledger) are untouched —
--- those are prepaid fobs, not credit cards. Safe to re-run.
+-- The stored-value TAGS (tag_accounts / tag_ledger) are untouched —
+-- those are prepaid tags, not credit cards. Safe to re-run.
 
 SET NAMES utf8mb4;
 

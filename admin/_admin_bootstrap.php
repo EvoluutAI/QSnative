@@ -34,10 +34,10 @@ function dollars_to_cents(string $s): int {
     $s = trim(str_replace([',', '$'], '', $s));
     return (int) round(((float)$s) * 100);
 }
-function band_by_keyfob(string $keyfob): ?array {
-    $stmt = db()->prepare("SELECT id, keyfob, customer_id, holder_name, balance_cents, points_balance, active
-                           FROM wristband_accounts WHERE keyfob = ?");
-    $stmt->execute([$keyfob]);
+function tag_by_uid(string $tagUid): ?array {
+    $stmt = db()->prepare("SELECT id, tag_uid, customer_id, holder_name, balance_cents, points_balance, active
+                           FROM tag_accounts WHERE tag_uid = ?");
+    $stmt->execute([$tagUid]);
     return $stmt->fetch() ?: null;
 }
 function fmt_money_parts(int $cents): array {

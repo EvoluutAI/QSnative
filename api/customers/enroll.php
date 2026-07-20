@@ -1,15 +1,15 @@
 <?php
-// POST /customers/enroll — create a customer profile and bind it to a keyfob.
-// multipart/form-data: { keyfob, name, email?, phone?, photo }
+// POST /customers/enroll — create a customer profile and bind it to a tag.
+// multipart/form-data: { tag_uid, name, email?, phone?, photo }
 //
-// A wristband row may already exist for this keyfob (created by an older top-up)
+// A tag row may already exist for this tag_uid (created by an older top-up)
 // with no profile attached; that row is adopted and its balance preserved.
 require __DIR__ . '/../_bootstrap.php';
 require_method('POST');
 $me = require_auth();
 
-$keyfob = trim((string)($_POST['keyfob'] ?? ''));
-if (!preg_match('/^\d{1,32}$/', $keyfob)) json_err('invalid_keyfob', 400);
+$tagUid = trim((string)($_POST['tag_uid'] ?? ''));
+if (!preg_match('/^\d{1,32}$/', $tagUid)) json_err('invalid_tag_uid', 400);
 
 [$name, $email, $phone] = customer_fields_in($_POST);
 $contactable = bool_flag($_POST['contactable'] ?? null, true);  // opt-in, defaults on at the counter
@@ -20,12 +20,12 @@ if (!upload_present($photo)) json_err('photo_required', 400);
 // Cheap pre-check so the common "already enrolled" case never writes a file.
 $pre = db()->prepare("
     SELECT c.id, c.name, c.email, c.phone, c.photo_url, c.active
-    FROM wristband_accounts ca
+    FROM tag_accounts ca
     JOIN customers c ON c.id = ca.customer_id
-    WHERE ca.keyfob = ?
+    WHERE ca.tag_uid = ?
     LIMIT 1
 ");
-$pre->execute([$keyfob]);
+$pre->execute([$tagUid]);
 if ($existing = $pre->fetch()) {
     json_err('already_enrolled', 409, ['customer' => customer_full($existing)]);
 }
@@ -41,15 +41,15 @@ $pdo = db();
 try {
     $pdo->beginTransaction();
 
-    // Lock the wristband row if it exists, so a concurrent enroll can't slip past the pre-check.
-    $sel = $pdo->prepare("SELECT id, customer_id FROM wristband_accounts WHERE keyfob = ? FOR UPDATE");
-    $sel->execute([$keyfob]);
-    $wristband = $sel->fetch();
+    // Lock the tag row if it exists, so a concurrent enroll can't slip past the pre-check.
+    $sel = $pdo->prepare("SELECT id, customer_id FROM tag_accounts WHERE tag_uid = ? FOR UPDATE");
+    $sel->execute([$tagUid]);
+    $tag = $sel->fetch();
 
-    if ($wristband && $wristband['customer_id'] !== null) {
+    if ($tag && $tag['customer_id'] !== null) {
         $pdo->rollBack();
         delete_uploaded_image($photoUrl);
-        $c = customer_by_id((int)$wristband['customer_id']);
+        $c = customer_by_id((int)$tag['customer_id']);
         json_err('already_enrolled', 409, ['customer' => $c ? customer_full($c) : null]);
     }
 
@@ -57,29 +57,29 @@ try {
         ->execute([$name, $email, $phone, $photoUrl, $contactable]);
     $customerId = (int)$pdo->lastInsertId();
 
-    if ($wristband) {
-        // Adopt the existing wristband — balance and ledger history stay put.
-        $pdo->prepare("UPDATE wristband_accounts SET customer_id = ?, holder_name = ? WHERE id = ?")
-            ->execute([$customerId, $name, (int)$wristband['id']]);
+    if ($tag) {
+        // Adopt the existing tag — balance and ledger history stay put.
+        $pdo->prepare("UPDATE tag_accounts SET customer_id = ?, holder_name = ? WHERE id = ?")
+            ->execute([$customerId, $name, (int)$tag['id']]);
     } else {
-        $pdo->prepare("INSERT INTO wristband_accounts (keyfob, customer_id, holder_name, balance_cents) VALUES (?, ?, ?, 0)")
-            ->execute([$keyfob, $customerId, $name]);
+        $pdo->prepare("INSERT INTO tag_accounts (tag_uid, customer_id, holder_name, balance_cents) VALUES (?, ?, ?, 0)")
+            ->execute([$tagUid, $customerId, $name]);
     }
 
     $pdo->commit();
 } catch (Throwable $e) {
     if ($pdo->inTransaction()) $pdo->rollBack();
     delete_uploaded_image($photoUrl);
-    // Two devices enrolling the same fob at once: the unique key on keyfob wins the race.
+    // Two devices enrolling the same tag at once: the unique key on tag_uid wins the race.
     if ($e instanceof PDOException && $e->getCode() === '23000') json_err('already_enrolled', 409);
     throw $e;
 }
 
 audit((int)$me['user_id'], $me['device_id'], 'customer_enroll', 'customer', (string)$customerId,
-    ['keyfob' => $keyfob, 'name' => $name]);
+    ['tag_uid' => $tagUid, 'name' => $name]);
 
-$acct = $pdo->prepare("SELECT balance_cents, active FROM wristband_accounts WHERE keyfob = ? LIMIT 1");
-$acct->execute([$keyfob]);
+$acct = $pdo->prepare("SELECT balance_cents, active FROM tag_accounts WHERE tag_uid = ? LIMIT 1");
+$acct->execute([$tagUid]);
 $a = $acct->fetch();
 
 json_out([
@@ -89,7 +89,7 @@ json_out([
         'phone' => $phone, 'photo_url' => $photoUrl, 'active' => 1, 'contactable' => $contactable,
     ]),
     'account'  => [
-        'keyfob'        => $keyfob,
+        'tag_uid'       => $tagUid,
         'balance_cents' => (int)$a['balance_cents'],
         'active'        => (int)$a['active'] === 1,
     ],

@@ -18,7 +18,7 @@ $tot = db()->prepare("
       COALESCE(SUM(tip_cents),0)            AS tip_cents,
       COALESCE(SUM(discount_cents),0)       AS discount_cents,
       COALESCE(SUM(CASE WHEN payment_type='cash' THEN total_cents ELSE 0 END),0) AS cash_cents,
-      COALESCE(SUM(CASE WHEN payment_type='rfid' THEN total_cents ELSE 0 END),0) AS band_cents
+      COALESCE(SUM(CASE WHEN payment_type='rfid' THEN total_cents ELSE 0 END),0) AS tag_cents
     FROM transactions
     WHERE status IN ('paid','partial_refund') AND client_created_at BETWEEN ? AND ?
 ");

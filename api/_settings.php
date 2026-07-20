@@ -10,7 +10,7 @@ const TOPUP_DENOM_MIN      = 100;         // $1
 const TOPUP_DENOM_MAX      = 1_000_000;   // $10,000
 const TOPUP_DENOM_MAX_N    = 8;
 
-// How far a band may go negative — i.e. the biggest outstanding tab a customer may run.
+// How far a tag may go negative — i.e. the biggest outstanding tab a customer may run.
 // 0 disables tabs (charges decline on insufficient funds, the old behaviour).
 const TAB_LIMIT_KEY     = 'tab_limit_cents';
 const TAB_LIMIT_DEFAULT = 20000;          // $200
@@ -30,7 +30,7 @@ function setting(string $k, ?string $default = null): ?string {
     return $cache[$k] ?? $default;
 }
 
-/** Max outstanding a band may carry (cents, ≥ 0). 0 = tabs disabled. */
+/** Max outstanding a tag may carry (cents, ≥ 0). 0 = tabs disabled. */
 function tab_limit_cents(): int {
     $v = setting(TAB_LIMIT_KEY);
     return $v === null ? TAB_LIMIT_DEFAULT : max(0, (int)$v);

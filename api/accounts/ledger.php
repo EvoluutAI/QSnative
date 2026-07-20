@@ -1,40 +1,40 @@
 <?php
-// GET /accounts/ledger?keyfob=123 — a wristband's activity statement.
+// GET /accounts/ledger?tag_uid=123 — a tag's activity statement.
 // Returns top-ups, charges and adjustments newest-first. For charges linked to a
 // sale, includes the purchased line items so the holder can see what they spent on.
 require __DIR__ . '/../_bootstrap.php';
 require_method('GET');
 require_auth();
 
-$keyfob = trim((string)($_GET['keyfob'] ?? ''));
-if (!preg_match('/^\d{1,32}$/', $keyfob)) json_err('invalid_keyfob', 400);
+$tagUid = trim((string)($_GET['tag_uid'] ?? ''));
+if (!preg_match('/^\d{1,32}$/', $tagUid)) json_err('invalid_tag_uid', 400);
 // The app asks for 10 by default and a big batch on "See more". Cap generously.
 $limit = min(1000, max(1, (int)($_GET['limit'] ?? 100)));
 
 // Total activity count, so the client knows whether to offer "See more".
-$totStmt = db()->prepare("SELECT COUNT(*) FROM wristband_ledger WHERE keyfob = ?");
-$totStmt->execute([$keyfob]);
+$totStmt = db()->prepare("SELECT COUNT(*) FROM tag_ledger WHERE tag_uid = ?");
+$totStmt->execute([$tagUid]);
 $totalEntries = (int)$totStmt->fetchColumn();
 
 $acct = db()->prepare("
     SELECT ca.holder_name, ca.balance_cents, ca.points_balance,
            c.id AS c_id, c.name AS c_name, c.photo_url AS c_photo_url
-    FROM wristband_accounts ca
+    FROM tag_accounts ca
     LEFT JOIN customers c ON c.id = ca.customer_id
-    WHERE ca.keyfob = ?
+    WHERE ca.tag_uid = ?
     LIMIT 1
 ");
-$acct->execute([$keyfob]);
+$acct->execute([$tagUid]);
 $account = $acct->fetch();
 
 $rows = db()->prepare("
     SELECT id, type, amount_cents, balance_after_cents, transaction_id, note, created_at
-    FROM wristband_ledger
-    WHERE keyfob = ?
+    FROM tag_ledger
+    WHERE tag_uid = ?
     ORDER BY id DESC
     LIMIT $limit
 ");
-$rows->execute([$keyfob]);
+$rows->execute([$tagUid]);
 $entries = $rows->fetchAll();
 
 // Pull line items for any charge that links to a sale (single query, grouped in PHP).
@@ -74,17 +74,53 @@ $out = array_map(function ($e) use ($itemsByTx) {
     ];
 }, $entries);
 
+// Points ledger — the tag's loyalty history (earn / redeem / adjustments), newest-first, with the
+// reward/activity name so the app can label each row. Capped independently of the money $limit
+// (points histories are short); the app shows these in a collapsible "Points history" list.
+$POINTS_CAP = 200;
+$pTotStmt = db()->prepare("SELECT COUNT(*) FROM points_ledger WHERE tag_uid = ?");
+$pTotStmt->execute([$tagUid]);
+$totalPointsEntries = (int)$pTotStmt->fetchColumn();
+
+$pRows = db()->prepare("
+    SELECT pl.id, pl.type, pl.points_delta, pl.points_after, pl.created_at, pl.note,
+           a.name  AS activity_name,
+           rw.name AS reward_name,
+           u.name  AS staff
+    FROM points_ledger pl
+    LEFT JOIN activities a ON a.id  = pl.activity_id
+    LEFT JOIN rewards rw   ON rw.id = pl.reward_id
+    LEFT JOIN users u      ON u.id  = pl.user_id
+    WHERE pl.tag_uid = ?
+    ORDER BY pl.id DESC
+    LIMIT $POINTS_CAP
+");
+$pRows->execute([$tagUid]);
+$pointsOut = array_map(function ($p) {
+    return [
+        'id'           => (int)$p['id'],
+        'type'         => $p['type'],                                    // earn | redeem | spend | adjustment
+        'points_delta' => (int)$p['points_delta'],                      // signed: + earned, − redeemed
+        'points_after' => (int)$p['points_after'],
+        'label'        => $p['activity_name'] ?? $p['reward_name'] ?? $p['note'] ?? null,
+        'staff'        => $p['staff'],
+        'created_at'   => gmdate('c', strtotime($p['created_at'])),
+    ];
+}, $pRows->fetchAll());
+
 $balCents = $account ? (int)$account['balance_cents'] : 0;
 json_out([
-    'keyfob'        => $keyfob,
+    'tag_uid'       => $tagUid,
     'found'         => (bool)$account,
     'holder_name'   => $account['holder_name'] ?? null,
     'balance_cents' => $balCents,
     'points_balance' => $account ? (int)$account['points_balance'] : 0,  // loyalty points
-    'outstanding_cents' => max(0, -$balCents),  // what the customer owes on their band tab
+    'outstanding_cents' => max(0, -$balCents),  // what the customer owes on their tag tab
     'total_entries' => $totalEntries,           // full activity count (entries[] may be a slice)
     'customer'      => $account
         ? customer_public(['id' => $account['c_id'], 'name' => $account['c_name'], 'photo_url' => $account['c_photo_url']])
         : null,
     'entries'       => $out,
+    'points_entries'       => $pointsOut,           // loyalty history (earn/redeem/adjust), newest-first
+    'total_points_entries' => $totalPointsEntries,  // full count (points_entries[] may be a slice, cap 200)
 ]);

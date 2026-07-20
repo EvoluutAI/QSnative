@@ -5,17 +5,25 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.getquick.posnative.ServiceLocator
-import com.getquick.posnative.db.TicketEntity
-import com.getquick.posnative.ui.pos.TicketResumeBridge
+import com.getquick.posnative.api.OpenTicketDto
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class TicketsUi(
-    val tickets: List<TicketEntity> = emptyList(),
+    val tickets: List<OpenTicketDto> = emptyList(),
+    val totalOutstandingCents: Int = 0,
+    val loading: Boolean = false,
+    val error: String? = null,
 )
 
+/**
+ * Open Tickets = every customer's unpaid, itemized tab, server-side. Backed by
+ * GET /accounts/open_tickets (tags with a negative balance), so the list matches
+ * the admin dashboard and each tag's Top-up ledger. Settling an open ticket is an
+ * Add Credit top-up until the balance clears — done from the tag's ledger view.
+ */
 class TicketsVm(
     private val ctx: Context,
     private val sl: ServiceLocator,
@@ -24,26 +32,23 @@ class TicketsVm(
     private val _ui = MutableStateFlow(TicketsUi())
     val ui = _ui.asStateFlow()
 
-    init {
+    init { load() }
+
+    /** Pull the current open tickets (server-side tabs). */
+    fun load() {
         viewModelScope.launch {
-            sl.ticketRepo.observeOpen().collect { tickets ->
-                _ui.update { it.copy(tickets = tickets) }
-            }
+            _ui.update { it.copy(loading = true, error = null) }
+            sl.accountRepo.openTickets()
+                .onSuccess { r ->
+                    _ui.update {
+                        it.copy(loading = false, tickets = r.open_tickets,
+                            totalOutstandingCents = r.total_outstanding_cents)
+                    }
+                }
+                .onFailure { t ->
+                    _ui.update { it.copy(loading = false, error = "Couldn't load open tickets: ${t.message}") }
+                }
         }
-    }
-
-    fun resume(id: String, after: () -> Unit) {
-        // PosVm reads this on its next init() — navigation back to POS will hydrate the cart
-        TicketResumeBridge.setPending(id)
-        after()
-    }
-
-    fun void(id: String) {
-        viewModelScope.launch { sl.ticketRepo.void(id) }
-    }
-
-    fun delete(id: String) {
-        viewModelScope.launch { sl.ticketRepo.delete(id) }
     }
 
     class Factory(private val ctx: Context, private val sl: ServiceLocator) :

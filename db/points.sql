@@ -1,11 +1,11 @@
--- Loyalty points: the points balance on each wristband, the activities/rewards catalogs,
+-- Loyalty points: the points balance on each tag, the activities/rewards catalogs,
 -- and the append-only points ledger. Points are WHOLE INTEGERS (never cents).
--- Additive + re-runnable. Apply AFTER wristband_accounts.sql. Safe to re-run.
+-- Additive + re-runnable. Apply AFTER tag_accounts.sql. Safe to re-run.
 
 SET NAMES utf8mb4;
 
--- ---------- points balance on the wristband (mirrors balance_cents) ----------
-ALTER TABLE wristband_accounts
+-- ---------- points balance on the tag (mirrors balance_cents) ----------
+ALTER TABLE tag_accounts
   ADD COLUMN IF NOT EXISTS points_balance INT NOT NULL DEFAULT 0 AFTER balance_cents;
 
 -- ---------- Activities catalog: things a customer does to earn points ----------
@@ -32,11 +32,11 @@ CREATE TABLE IF NOT EXISTS rewards (
   KEY ix_rewards_active (active)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------- Points ledger (append-only, mirrors wristband_ledger) ----------
+-- ---------- Points ledger (append-only, mirrors tag_ledger) ----------
 CREATE TABLE IF NOT EXISTS points_ledger (
   id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   account_id     INT UNSIGNED    NOT NULL,
-  keyfob         VARCHAR(32)     NOT NULL,           -- denormalized for quick history lookups
+  tag_uid        VARCHAR(32)     NOT NULL,           -- denormalized for quick history lookups
   type           ENUM('earn','redeem','spend','adjustment') NOT NULL,
   points_delta   INT             NOT NULL,           -- signed: +earn, -redeem/-spend
   points_after   INT             NOT NULL,
@@ -49,10 +49,10 @@ CREATE TABLE IF NOT EXISTS points_ledger (
   created_at     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_points_account (account_id),
-  KEY ix_points_keyfob  (keyfob),
+  KEY ix_points_tag_uid (tag_uid),
   KEY ix_points_type    (type),
   KEY ix_points_tx      (transaction_id),
-  CONSTRAINT fk_points_account  FOREIGN KEY (account_id)  REFERENCES wristband_accounts(id) ON DELETE CASCADE,
+  CONSTRAINT fk_points_account  FOREIGN KEY (account_id)  REFERENCES tag_accounts(id) ON DELETE CASCADE,
   CONSTRAINT fk_points_activity FOREIGN KEY (activity_id) REFERENCES activities(id)          ON DELETE SET NULL,
   CONSTRAINT fk_points_reward   FOREIGN KEY (reward_id)   REFERENCES rewards(id)             ON DELETE SET NULL,
   CONSTRAINT fk_points_user     FOREIGN KEY (user_id)     REFERENCES users(id)               ON DELETE SET NULL,

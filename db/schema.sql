@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS item_modifier_groups (
   CONSTRAINT fk_img_group FOREIGN KEY (group_id) REFERENCES modifier_groups(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------- Customers (profiles; linked to stored-value cards by keyfob) ----------
+-- ---------- Customers (profiles; linked to stored-value tags by tag_uid) ----------
 CREATE TABLE IF NOT EXISTS customers (
   id              INT UNSIGNED    NOT NULL AUTO_INCREMENT,
   name            VARCHAR(120)    NULL,

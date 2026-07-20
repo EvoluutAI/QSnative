@@ -1,7 +1,7 @@
 <?php
 // GET /customers?q= — list active customers for the "Assign to Customer" picker.
-// Returns id, name, phone, and has_band (whether they already hold an active wristband,
-// so the app can skip/disable customers who can't take another band).
+// Returns id, name, phone, and has_tag (whether they already hold an active tag,
+// so the app can skip/disable customers who can't take another tag).
 require __DIR__ . '/../_bootstrap.php';
 require_method('GET');
 require_auth();   // any signed-in staff — the counter needs this
@@ -10,7 +10,7 @@ $q = trim((string)($_GET['q'] ?? ''));
 
 $sql = "
     SELECT c.id, c.name, c.phone,
-           EXISTS(SELECT 1 FROM wristband_accounts w WHERE w.customer_id = c.id AND w.active = 1) AS has_band
+           EXISTS(SELECT 1 FROM tag_accounts w WHERE w.customer_id = c.id AND w.active = 1) AS has_tag
     FROM customers c
     WHERE c.active = 1
 ";
@@ -30,7 +30,7 @@ $rows = array_map(function ($r) {
         'id'       => (int)$r['id'],
         'name'     => $r['name'],
         'phone'    => $r['phone'],
-        'has_band' => (int)$r['has_band'] === 1,
+        'has_tag' => (int)$r['has_tag'] === 1,
     ];
 }, $stmt->fetchAll());
 

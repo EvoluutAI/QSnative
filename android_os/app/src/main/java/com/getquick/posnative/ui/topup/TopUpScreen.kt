@@ -59,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.getquick.posnative.api.LedgerEntryDto
+import com.getquick.posnative.api.PointsEntryDto
 import com.getquick.posnative.nfc.NfcReaderEffect
 import com.getquick.posnative.nfc.NfcState
 import com.getquick.posnative.nfc.nfcState
@@ -82,22 +83,36 @@ import com.getquick.posnative.util.formatMoneyWithCode
 fun TopUpScreen(
     onBack: () -> Unit,
     onEnroll: (String) -> Unit = {},
-    enrolledKeyfob: String? = null,
+    enrolledTagUid: String? = null,
     onEnrolledHandled: () -> Unit = {},
+    /** When set (opened from an Open Ticket), load this tag straight into the ledger view. */
+    preloadTagUid: String? = null,
 ) {
     val ctx = LocalContext.current
     val vm: TopUpVm = viewModel(factory = TopUpVm.Factory(ctx, ctx.sl))
     val ui by vm.ui.collectAsStateWithLifecycle()
     val currency by ctx.sl.session.currencyFlow.collectAsState(initial = "USD")
+    // Every top-up action (credit, points, redeem) is a live server call — block them while offline.
+    val offline by ctx.sl.syncManager.offline.collectAsStateWithLifecycle()
     val role by ctx.sl.session.userRoleFlow.collectAsState(initial = null)
     val canVoid = role == "manager" || role == "admin"
     var voidTarget by remember { mutableStateOf<LedgerEntryDto?>(null) }
+    // Points history is collapsed by default (shrinkable) so it never dominates the screen; the
+    // key resets it to collapsed whenever a different tag is tapped.
+    var pointsExpanded by remember(ui.tagUid) { mutableStateOf(false) }
+    // Activity (money) list — the primary view, so expanded by default, but shrinkable too.
+    var activityExpanded by remember(ui.tagUid) { mutableStateOf(true) }
     val denominations by ctx.sl.session.denominationsFlow
         .collectAsState(initial = com.getquick.posnative.data.SessionStore.DEFAULT_DENOMS)
 
-    // The enroll screen just bound a profile to this wristband — pull the fresh copy.
-    LaunchedEffect(enrolledKeyfob) {
-        enrolledKeyfob?.let { vm.reload(it); onEnrolledHandled() }
+    // Opened from an Open Ticket → load that tag's balance + ledger without waiting for a tap.
+    LaunchedEffect(preloadTagUid) {
+        if (!preloadTagUid.isNullOrBlank()) vm.onTagScanned(preloadTagUid)
+    }
+
+    // The enroll screen just bound a profile to this tag — pull the fresh copy.
+    LaunchedEffect(enrolledTagUid) {
+        enrolledTagUid?.let { vm.reload(it); onEnrolledHandled() }
     }
 
     // photo_url is stored relative to admin/; resolve it against the *runtime* server URL.
@@ -105,9 +120,9 @@ fun TopUpScreen(
         value = ctx.sl.accountRepo.imageUrl(ui.customer?.photo_url)
     }
 
-    // Arm the reader whenever no wristband is loaded (initial state, or after "top up another").
+    // Arm the reader whenever no tag is loaded (initial state, or after "top up another").
     val nfc = nfcState(ctx)
-    NfcReaderEffect(active = nfc == NfcState.READY && ui.keyfob == null, onTag = vm::onKeyfobScanned)
+    NfcReaderEffect(active = nfc == NfcState.READY && ui.tagUid == null, onTag = vm::onTagScanned)
 
     Column(
         modifier = Modifier
@@ -129,7 +144,7 @@ fun TopUpScreen(
                 Icon(Icons.Outlined.ArrowBack, contentDescription = "Back", tint = Ink)
             }
             Spacer(Modifier.weight(1f))
-            Text("Top Up Wristband", color = Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp,
+            Text("Top Up Tag", color = Ink, fontWeight = FontWeight.Bold, fontSize = 17.sp,
                 modifier = Modifier.padding(end = 12.dp))
         }
 
@@ -141,85 +156,136 @@ fun TopUpScreen(
                     isPoints = ui.newPointsBalance != null,
                     amountCents = ui.lastAddedCents,
                     newBalanceCents = ui.newBalanceCents ?: 0,
-                    isCharge = ui.lastActionCharge,
                     pointsDelta = ui.lastPointsDelta,
                     newPointsBalance = ui.newPointsBalance ?: 0,
                     pointsLabel = ui.lastPointsLabel,
-                    keyfob = ui.keyfob ?: "",
+                    tagUid = ui.tagUid ?: "",
                     currency = currency,
                     onProfile = vm::continueOnProfile,
                     onAnother = vm::reset,
                     onDone = onBack,
                 )
 
-                // ---- No wristband tapped yet ----
-                ui.keyfob == null -> TapPrompt(nfc)
+                // ---- No tag tapped yet ----
+                ui.tagUid == null -> TapPrompt(nfc)
 
-                // ---- Wristband loaded: balance, top-up, and spend statement ----
+                // ---- Tag loaded: balance, top-up, and spend statement ----
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 14.dp, bottom = 28.dp),
                 ) {
                     item {
-                        WristbandHeader(
-                            keyfob = ui.keyfob!!,
+                        TagHeader(
+                            tagUid = ui.tagUid!!,
                             holder = ui.holderInput,
                             found = ui.found,
                             looking = ui.looking,
                             balanceCents = ui.currentBalanceCents,
+                            outstandingCents = ui.outstandingCents,
                             pointsBalance = ui.pointsBalance,
                             currency = currency,
                             photoUrl = photoUrl,
                         )
                     }
                     if (ui.needsEnrollment) {
-                        item { EnrollPrompt(isNewWristband = !ui.found,
+                        item { EnrollPrompt(isNewTag = !ui.found,
                             onAssign = { vm.openCustomerPicker() },
-                            onEnroll = { onEnroll(ui.keyfob!!) }) }
+                            onEnroll = { onEnroll(ui.tagUid!!) }) }
                     }
-                    item { TopUpControls(ui, vm, currency, denominations) }
+                    item { TopUpControls(ui, vm, currency, denominations, offline) }
 
-                    // ---- Spend / activity statement ----
+                    // ---- Spend / activity statement (collapsible / shrinkable) ----
                     item {
                         Spacer(Modifier.height(26.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { activityExpanded = !activityExpanded }
+                                .padding(vertical = 6.dp),
+                        ) {
                             Text("Activity", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f))
                             if (ui.totalEntries > 0) {
                                 Text("${ui.totalEntries} entr${if (ui.totalEntries == 1) "y" else "ies"}",
-                                    color = Mute, fontSize = 12.sp)
+                                    color = Mute, fontSize = 12.sp, modifier = Modifier.padding(end = 10.dp))
                             }
+                            Text(if (activityExpanded) "Hide ▲" else "Show ▼",
+                                color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                         Spacer(Modifier.height(6.dp))
                     }
-                    when {
-                        ui.looking -> item {
-                            Text("Loading…", color = Mute, fontSize = 13.sp,
-                                modifier = Modifier.padding(vertical = 12.dp))
+                    if (activityExpanded) {
+                        when {
+                            ui.looking -> item {
+                                Text("Loading…", color = Mute, fontSize = 13.sp,
+                                    modifier = Modifier.padding(vertical = 12.dp))
+                            }
+                            ui.entries.isEmpty() -> item {
+                                Text("No activity on this tag yet.", color = Mute, fontSize = 13.sp,
+                                    modifier = Modifier.padding(vertical = 12.dp))
+                            }
+                            else -> items(ui.entries) { e ->
+                                LedgerRow(e, currency, canVoid = canVoid, onVoid = { voidTarget = e })
+                            }
                         }
-                        ui.entries.isEmpty() -> item {
-                            Text("No activity on this wristband yet.", color = Mute, fontSize = 13.sp,
-                                modifier = Modifier.padding(vertical = 12.dp))
-                        }
-                        else -> items(ui.entries) { e ->
-                            LedgerRow(e, currency, canVoid = canVoid, onVoid = { voidTarget = e })
+                        // "See more" — reveal the full history beyond the last 10.
+                        if (ui.hasMoreActivity || ui.loadingMore) {
+                            item {
+                                Box(
+                                    Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp)
+                                        .clip(RoundedCornerShape(12.dp)).background(PrimaryWash)
+                                        .clickable(enabled = !ui.loadingMore, onClick = vm::seeMoreActivity)
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        if (ui.loadingMore) "Loading…"
+                                        else "See all ${ui.totalEntries} transactions",
+                                        color = Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                                    )
+                                }
+                            }
                         }
                     }
-                    // "See more" — reveal the full history beyond the last 10.
-                    if (ui.hasMoreActivity || ui.loadingMore) {
+
+                    // ---- Points history (collapsible / shrinkable) — earns + redemptions ----
+                    if (ui.totalPointsEntries > 0 || ui.pointsEntries.isNotEmpty()) {
                         item {
-                            Box(
-                                Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp)
-                                    .clip(RoundedCornerShape(12.dp)).background(PrimaryWash)
-                                    .clickable(enabled = !ui.loadingMore, onClick = vm::seeMoreActivity)
-                                    .padding(vertical = 12.dp),
-                                contentAlignment = Alignment.Center,
+                            Spacer(Modifier.height(22.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { pointsExpanded = !pointsExpanded }
+                                    .padding(vertical = 6.dp),
                             ) {
-                                Text(
-                                    if (ui.loadingMore) "Loading…"
-                                    else "See all ${ui.totalEntries} transactions",
-                                    color = Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp,
-                                )
+                                Text("Points history", color = Ink, fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                if (ui.totalPointsEntries > 0) {
+                                    Text("${ui.totalPointsEntries} entr${if (ui.totalPointsEntries == 1) "y" else "ies"}",
+                                        color = Mute, fontSize = 12.sp, modifier = Modifier.padding(end = 10.dp))
+                                }
+                                Text(if (pointsExpanded) "Hide ▲" else "Show ▼",
+                                    color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        if (pointsExpanded) {
+                            if (ui.pointsEntries.isEmpty()) {
+                                item {
+                                    Text("No points activity yet.", color = Mute, fontSize = 13.sp,
+                                        modifier = Modifier.padding(vertical = 12.dp))
+                                }
+                            } else {
+                                items(ui.pointsEntries) { p -> PointsRow(p) }
+                                if (ui.totalPointsEntries > ui.pointsEntries.size) {
+                                    item {
+                                        Text("Showing the latest ${ui.pointsEntries.size}.",
+                                            color = Mute, fontSize = 12.sp,
+                                            modifier = Modifier.padding(vertical = 10.dp))
+                                    }
+                                }
                             }
                         }
                     }
@@ -234,7 +300,7 @@ fun TopUpScreen(
             title = { Text("Void this purchase?") },
             text = {
                 Text("${kotlin.math.abs(target.amount_cents).formatMoneyWithCode(currency)} will be " +
-                    "credited back to the customer's band.")
+                    "credited back to the customer's tag.")
             },
             confirmButton = {
                 TextButton(onClick = { vm.voidEntry(target.id); voidTarget = null }) {
@@ -245,7 +311,7 @@ fun TopUpScreen(
         )
     }
 
-    if (ui.pickerOpen) CustomerPickerDialog(ui, vm)
+    if (ui.pickerOpen) CustomerPickerDialog(ui, vm, offline)
 }
 
 @Composable
@@ -265,9 +331,9 @@ private fun TapPrompt(nfc: NfcState) {
         Spacer(Modifier.height(24.dp))
         when (nfc) {
             NfcState.READY -> {
-                Text("Tap a wristband to top up", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Tap a tag to top up", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
-                Text("Hold the RFID wristband to the back of the device.",
+                Text("Hold the RFID tag to the back of the device.",
                     color = Mute, fontSize = 13.sp)
             }
             NfcState.DISABLED -> {
@@ -279,15 +345,15 @@ private fun TapPrompt(nfc: NfcState) {
             NfcState.UNSUPPORTED -> {
                 Text("No NFC on this device", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
-                Text("This device can't read RFID wristbands.", color = Mute, fontSize = 13.sp)
+                Text("This device can't read RFID tags.", color = Mute, fontSize = 13.sp)
             }
         }
     }
 }
 
-/** Prompt shown when a tapped wristband has no customer profile behind it. */
+/** Prompt shown when a tapped tag has no customer profile behind it. */
 @Composable
-private fun EnrollPrompt(isNewWristband: Boolean, onAssign: () -> Unit, onEnroll: () -> Unit) {
+private fun EnrollPrompt(isNewTag: Boolean, onAssign: () -> Unit, onEnroll: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -297,7 +363,7 @@ private fun EnrollPrompt(isNewWristband: Boolean, onAssign: () -> Unit, onEnroll
             .padding(16.dp),
     ) {
         Text(
-            if (isNewWristband) "Unregistered band" else "This wristband has no profile",
+            if (isNewTag) "Unregistered tag" else "This tag has no profile",
             color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.height(4.dp))
@@ -321,14 +387,14 @@ private fun EnrollPrompt(isNewWristband: Boolean, onAssign: () -> Unit, onEnroll
                 .clickable(onClick = onEnroll),
             contentAlignment = Alignment.Center,
         ) {
-            Text(if (isNewWristband) "Enroll customer" else "Add profile",
+            Text(if (isNewTag) "Enroll customer" else "Add profile",
                 color = Primary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
 
 @Composable
-private fun CustomerPickerDialog(ui: TopUpUi, vm: TopUpVm) {
+private fun CustomerPickerDialog(ui: TopUpUi, vm: TopUpVm, offline: Boolean) {
     AlertDialog(
         onDismissRequest = { vm.closeCustomerPicker() },
         title = { Text("Assign to Customer", fontWeight = FontWeight.Bold) },
@@ -340,16 +406,21 @@ private fun CustomerPickerDialog(ui: TopUpUi, vm: TopUpVm) {
                     placeholder = { Text("Search name or phone", color = Mute2) },
                     shape = RoundedCornerShape(12.dp),
                 )
+                if (offline) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("Offline — reconnect to assign a customer.",
+                        color = Warn, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
                 Spacer(Modifier.height(10.dp))
                 when {
                     ui.loadingCustomers -> Text("Loading…", color = Mute, fontSize = 13.sp)
                     ui.customers.isEmpty() -> Text("No customers found.", color = Mute, fontSize = 13.sp)
                     else -> LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
                         items(ui.customers) { c ->
-                            val disabled = c.has_band
+                            val disabled = c.has_tag
                             Row(
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = !disabled && !ui.processing) { vm.assignCustomer(c.id) }
+                                    .clickable(enabled = !disabled && !ui.processing && !offline) { vm.assignCustomer(c.id) }
                                     .padding(horizontal = 8.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -360,7 +431,7 @@ private fun CustomerPickerDialog(ui: TopUpUi, vm: TopUpVm) {
                                         Text(c.phone, color = Mute, fontSize = 12.sp)
                                     }
                                 }
-                                if (disabled) Text("has band", color = Mute2, fontSize = 12.sp)
+                                if (disabled) Text("has tag", color = Mute2, fontSize = 12.sp)
                             }
                         }
                     }
@@ -373,12 +444,13 @@ private fun CustomerPickerDialog(ui: TopUpUi, vm: TopUpVm) {
 }
 
 @Composable
-private fun WristbandHeader(
-    keyfob: String,
+private fun TagHeader(
+    tagUid: String,
     holder: String,
     found: Boolean,
     looking: Boolean,
     balanceCents: Int,
+    outstandingCents: Int,
     pointsBalance: Int,
     currency: String,
     photoUrl: String? = null,
@@ -405,7 +477,7 @@ private fun WristbandHeader(
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    if (holder.isNotBlank()) holder else if (found) "Wristband $keyfob" else "New wristband",
+                    if (holder.isNotBlank()) holder else if (found) "Tag $tagUid" else "New tag",
                     color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
@@ -417,11 +489,13 @@ private fun WristbandHeader(
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Text("Keyfob $keyfob", color = Color(0xFF94A3B8), fontSize = 11.sp)
+            Text("Tag UID $tagUid", color = Color(0xFF94A3B8), fontSize = 11.sp)
             Spacer(Modifier.height(14.dp))
-            val owing = balanceCents < 0
+            // outstandingCents is the server's source of truth; balanceCents<0 is the local echo.
+            val owing = outstandingCents > 0 || balanceCents < 0
+            val owedCents = if (outstandingCents > 0) outstandingCents else -balanceCents
             Text(
-                if (owing) "Outstanding balance" else "Current balance",
+                if (owing) "Open ticket" else "Current balance",
                 color = if (owing) Color(0xFFFCA5A5) else Color(0xFFCBD5E1),
                 fontSize = 11.sp, fontWeight = FontWeight.Medium,
             )
@@ -430,7 +504,7 @@ private fun WristbandHeader(
                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp,
                     modifier = Modifier.size(22.dp))
             } else if (owing) {
-                Text((-balanceCents).formatMoneyWithCode(currency), color = Color(0xFFFCA5A5),
+                Text(owedCents.formatMoneyWithCode(currency), color = Color(0xFFFCA5A5),
                     fontSize = 30.sp, fontWeight = FontWeight.Black)
                 Spacer(Modifier.height(2.dp))
                 Text("owed — add credit to settle", color = Color(0xFFFCA5A5), fontSize = 11.sp)
@@ -438,7 +512,7 @@ private fun WristbandHeader(
                 Text(balanceCents.formatMoneyWithCode(currency), color = Color.White,
                     fontSize = 30.sp, fontWeight = FontWeight.Black)
             }
-            // Loyalty points, sharing the same wristband as the money.
+            // Loyalty points, sharing the same tag as the money.
             Spacer(Modifier.height(14.dp))
             Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x22FFFFFF)))
             Spacer(Modifier.height(12.dp))
@@ -456,11 +530,10 @@ private fun SuccessPanel(
     isPoints: Boolean,
     amountCents: Int,
     newBalanceCents: Int,
-    isCharge: Boolean,
     pointsDelta: Int,
     newPointsBalance: Int,
     pointsLabel: String,
-    keyfob: String,
+    tagUid: String,
     currency: String,
     onProfile: () -> Unit,
     onAnother: () -> Unit,
@@ -488,16 +561,16 @@ private fun SuccessPanel(
             Text("New points balance", color = Mute, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text("$newPointsBalance", color = Primary, fontSize = 42.sp, fontWeight = FontWeight.Black)
         } else {
-            Text("${amountCents.formatMoney()} ${if (isCharge) "charged" else "added"}",
+            Text("${amountCents.formatMoney()} added",
                 color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(6.dp))
-            Text(if (owing) "Outstanding balance" else "New balance",
+            Text(if (owing) "Open ticket" else "New balance",
                 color = Mute, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text((if (owing) -newBalanceCents else newBalanceCents).formatMoneyWithCode(currency),
                 color = if (owing) Bad else Primary, fontSize = 42.sp, fontWeight = FontWeight.Black)
         }
         Spacer(Modifier.height(4.dp))
-        Text("Keyfob $keyfob", color = Mute, fontSize = 12.sp)
+        Text("Tag UID $tagUid", color = Mute, fontSize = 12.sp)
 
         Spacer(Modifier.weight(1f))
         Box(
@@ -510,7 +583,7 @@ private fun SuccessPanel(
             modifier = Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(14.dp))
                 .background(PrimaryWash).clickable(onClick = onAnother),
             contentAlignment = Alignment.Center,
-        ) { Text("Another wristband", color = Primary, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+        ) { Text("Another tag", color = Primary, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
         Spacer(Modifier.height(10.dp))
         Box(
             modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp).height(52.dp)
@@ -521,36 +594,27 @@ private fun SuccessPanel(
 }
 
 @Composable
-private fun TopUpControls(ui: TopUpUi, vm: TopUpVm, currency: String, denominations: List<Int>) {
+private fun TopUpControls(ui: TopUpUi, vm: TopUpVm, currency: String, denominations: List<Int>, offline: Boolean) {
     val mode = ui.mode
-    val charging = mode == BandMode.CHARGE
-    val isMoney = mode == BandMode.ADD_CREDIT || mode == BandMode.CHARGE
-    val accent = when (mode) {
-        BandMode.CHARGE -> Bad
-        BandMode.EARN   -> Good
-        else            -> Primary
-    }
+    val isMoney = mode == TagMode.ADD_CREDIT
+    val accent = if (mode == TagMode.EARN) Good else Primary
 
     Spacer(Modifier.height(18.dp))
-    // Mode toggle — money (add / charge) on top, points (add / redeem) below.
+    // Mode toggle — Add Credit (money) on top, points actions (add / redeem) below. There is no
+    // staff "Charge" here: customers are billed only through the itemized checkout.
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFE7EDF3)).padding(4.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            ModeTab("Add Credit", selected = mode == BandMode.ADD_CREDIT, accent = Primary, modifier = Modifier.weight(1f)) {
-                vm.setMode(BandMode.ADD_CREDIT)
-            }
-            ModeTab("Charge", selected = mode == BandMode.CHARGE, accent = Bad, modifier = Modifier.weight(1f)) {
-                vm.setMode(BandMode.CHARGE)
-            }
+        ModeTab("Add Credit", selected = mode == TagMode.ADD_CREDIT, accent = Primary, modifier = Modifier.fillMaxWidth()) {
+            vm.setMode(TagMode.ADD_CREDIT)
         }
         Spacer(Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            ModeTab("Add Points", selected = mode == BandMode.EARN, accent = Good, modifier = Modifier.weight(1f)) {
-                vm.setMode(BandMode.EARN)
+            ModeTab("Add Points", selected = mode == TagMode.EARN, accent = Good, modifier = Modifier.weight(1f)) {
+                vm.setMode(TagMode.EARN)
             }
-            ModeTab("Redeem Points", selected = mode == BandMode.REDEEM, accent = Primary, modifier = Modifier.weight(1f)) {
-                vm.setMode(BandMode.REDEEM)
+            ModeTab("Redeem Points", selected = mode == TagMode.REDEEM, accent = Primary, modifier = Modifier.weight(1f)) {
+                vm.setMode(TagMode.REDEEM)
             }
         }
     }
@@ -559,7 +623,7 @@ private fun TopUpControls(ui: TopUpUi, vm: TopUpVm, currency: String, denominati
 
     when {
         isMoney -> {
-            Text(if (charging) "Amount to Charge ($currency)" else "Amount to Add ($currency)",
+            Text("Amount to Add ($currency)",
                 color = Ink3, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))
             // Quick-tap presets.
@@ -587,20 +651,18 @@ private fun TopUpControls(ui: TopUpUi, vm: TopUpVm, currency: String, denominati
                 colors = OutlinedTextFieldDefaults.colors(
                     unfocusedContainerColor = PaperSurf, focusedContainerColor = PaperSurf),
             )
-            if (!charging) {
-                Spacer(Modifier.height(12.dp))
-                Text("Holder (optional)", color = Ink3, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = ui.holderInput, onValueChange = vm::setHolder, modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Name on wristband", color = Mute2) },
-                    shape = RoundedCornerShape(12.dp), singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = PaperSurf, focusedContainerColor = PaperSurf),
-                )
-            }
+            Spacer(Modifier.height(12.dp))
+            Text("Holder (optional)", color = Ink3, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = ui.holderInput, onValueChange = vm::setHolder, modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Name on tag", color = Mute2) },
+                shape = RoundedCornerShape(12.dp), singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    unfocusedContainerColor = PaperSurf, focusedContainerColor = PaperSurf),
+            )
         }
-        mode == BandMode.EARN -> {
+        mode == TagMode.EARN -> {
             Text("Award points for an activity", color = Ink3, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))
             if (ui.activities.isEmpty()) {
@@ -651,15 +713,14 @@ private fun TopUpControls(ui: TopUpUi, vm: TopUpVm, currency: String, denominati
     }
     if (isMoney && ui.amountCents > 0) {
         Spacer(Modifier.height(16.dp))
-        // Charge subtracts; top-up adds. A resulting negative shows as outstanding.
-        val newBal = if (charging) ui.currentBalanceCents - ui.amountCents
-                     else ui.currentBalanceCents + ui.amountCents
+        // Adding credit. If the tag is on an open ticket, a partial top-up just leaves a smaller one.
+        val newBal = ui.currentBalanceCents + ui.amountCents
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                .background(if (charging) Color(0xFFFDECEC) else PrimaryWash).padding(14.dp),
+                .background(PrimaryWash).padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(if (newBal < 0) "New outstanding" else "New balance",
+            Text(if (newBal < 0) "New open ticket" else "New balance",
                 color = Ink2, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
             Text((if (newBal < 0) -newBal else newBal).formatMoneyWithCode(currency),
                 color = if (newBal < 0) Bad else accent, fontWeight = FontWeight.Black, fontSize = 20.sp)
@@ -667,23 +728,29 @@ private fun TopUpControls(ui: TopUpUi, vm: TopUpVm, currency: String, denominati
     }
     Spacer(Modifier.height(14.dp))
     val label = when (mode) {
-        BandMode.ADD_CREDIT -> if (ui.processing) "Adding…"
+        TagMode.ADD_CREDIT -> if (ui.processing) "Adding…"
             else "Add Credit" + if (ui.amountCents > 0) " · ${ui.amountCents.formatMoney()}" else ""
-        BandMode.CHARGE -> if (ui.processing) "Charging…"
-            else "Charge" + if (ui.amountCents > 0) " · ${ui.amountCents.formatMoney()}" else ""
-        BandMode.EARN -> {
+        TagMode.EARN -> {
             val pts = ui.activities.firstOrNull { it.id == ui.selectedActivityId }?.pointsValue
             if (ui.processing) "Awarding…" else if (pts != null) "Award $pts pts" else "Award points"
         }
-        BandMode.REDEEM -> {
+        TagMode.REDEEM -> {
             val rw = ui.rewards.firstOrNull { it.id == ui.selectedRewardId }
             if (ui.processing) "Redeeming…" else if (rw != null) "Redeem · ${rw.name}" else "Redeem"
         }
     }
+    if (offline) {
+        Text(
+            "Offline — reconnect to add credit or points.",
+            color = Warn, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        )
+    }
+    val canAct = ui.canAct && !offline
     Box(
         Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(14.dp))
-            .background(if (ui.canAct) accent else Mute2)
-            .clickable(enabled = ui.canAct, onClick = vm::submit),
+            .background(if (canAct) accent else Mute2)
+            .clickable(enabled = canAct, onClick = vm::submit),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -716,13 +783,21 @@ private fun PickRow(
 
 @Composable
 private fun ModeTab(label: String, selected: Boolean, accent: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    // Selected = filled accent + white text; unselected = a white pill with an accent border and
+    // accent text, so every option clearly reads as a distinct, tappable action button.
     Box(
-        modifier = modifier.height(40.dp).clip(RoundedCornerShape(9.dp))
-            .background(if (selected) accent else Color.Transparent)
+        modifier = modifier
+            .height(46.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) accent else Color.White)
+            .then(
+                if (selected) Modifier
+                else Modifier.border(1.5.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (selected) Color.White else Ink2,
+        Text(label, color = if (selected) Color.White else accent,
             fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
 }
@@ -744,7 +819,7 @@ private fun LedgerRow(
             Spacer(Modifier.height(2.dp))
             Text(entrySubtitle(e), color = Mute, fontSize = 12.sp)
         }
-        // Managers/admins can reverse a purchase, crediting the band back.
+        // Managers/admins can reverse a purchase, crediting the tag back.
         if (canVoid && e.type == "charge") {
             Text("Void", color = Bad, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onVoid)
@@ -758,6 +833,51 @@ private fun LedgerRow(
         )
     }
     Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFEFF2F6)))
+}
+
+@Composable
+private fun PointsRow(p: PointsEntryDto) {
+    val earned = p.points_delta >= 0
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(pointsTitle(p), color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(2.dp))
+            Text(pointsSubtitle(p), color = Mute, fontSize = 12.sp)
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            (if (earned) "+" else "−") + kotlin.math.abs(p.points_delta) + " pts",
+            color = if (earned) Good else Bad,
+            fontSize = 15.sp, fontWeight = FontWeight.Black,
+        )
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFEFF2F6)))
+}
+
+/** Title = the reward/activity name when present, else a friendly label for the ledger type. */
+private fun pointsTitle(p: PointsEntryDto): String = when {
+    !p.label.isNullOrBlank() -> p.label
+    p.type == "earn"       -> "Points earned"
+    p.type == "redeem"     -> "Reward redeemed"
+    p.type == "spend"      -> "Points spent"
+    p.type == "adjustment" -> "Adjustment"
+    else -> p.type.replaceFirstChar { it.uppercase() }
+}
+
+private fun pointsSubtitle(p: PointsEntryDto): String {
+    val date = formatEntryTime(p.created_at)
+    val kind = when (p.type) {
+        "earn"       -> "Earned"
+        "redeem"     -> "Redeemed"
+        "spend"      -> "Spent"
+        "adjustment" -> "Adjusted"
+        else         -> p.type.replaceFirstChar { it.uppercase() }
+    }
+    val staff = p.staff?.takeIf { it.isNotBlank() }
+    return listOfNotNull(date.takeIf { it.isNotBlank() }, kind, staff).joinToString(" · ")
 }
 
 private fun entryTitle(e: LedgerEntryDto): String = when {

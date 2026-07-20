@@ -2,6 +2,10 @@ package com.getquick.posnative
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.room.Room
 import com.getquick.posnative.api.ApiClient
 import com.getquick.posnative.data.AccountRepo
@@ -9,8 +13,11 @@ import com.getquick.posnative.data.AuthRepo
 import com.getquick.posnative.data.CatalogRepo
 import com.getquick.posnative.data.SaleRepo
 import com.getquick.posnative.data.SessionStore
-import com.getquick.posnative.data.TicketRepo
+import com.getquick.posnative.data.SyncManager
 import com.getquick.posnative.db.AppDb
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * Application + manual ServiceLocator. Keeps the dependency graph trivial and
@@ -24,10 +31,19 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         sl = ServiceLocator(this)
+
+        // Poll the "what-changed" endpoint only while the app is foreground.
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) { sl.syncManager.start() }
+            override fun onStop(owner: LifecycleOwner) { sl.syncManager.stop() }
+        })
     }
 }
 
 class ServiceLocator(ctx: Context) {
+
+    /** App-scoped scope for background work that outlives any single screen. */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val session: SessionStore = SessionStore(ctx)
 
@@ -37,11 +53,17 @@ class ServiceLocator(ctx: Context) {
 
     val apiClient: ApiClient = ApiClient(session)
 
+    private val connectivity: ConnectivityManager =
+        ctx.getSystemService(ConnectivityManager::class.java)
+
     val catalogRepo: CatalogRepo by lazy { CatalogRepo(db.catalogDao(), apiClient, session) }
     val saleRepo:    SaleRepo    by lazy { SaleRepo(db.saleDao(), apiClient, session) }
-    val ticketRepo:  TicketRepo  by lazy { TicketRepo(db.ticketDao(), session) }
     val accountRepo: AccountRepo by lazy { AccountRepo(apiClient, session) }
     val authRepo:    AuthRepo    by lazy { AuthRepo(apiClient, session, saleRepo) }
+
+    val syncManager by lazy {
+        SyncManager(appScope, session, apiClient, catalogRepo, saleRepo, accountRepo, connectivity)
+    }
 }
 
 /** Convenience accessor for composables / VMs. */

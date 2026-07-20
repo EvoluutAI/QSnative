@@ -150,4 +150,6 @@ layout_head('Redeem Points');
   <?php endif; ?>
 </section>
 
+<?php $redeemed_reveal = 'reveal--3'; include __DIR__ . '/_redeemed_points.php'; ?>
+
 <?php layout_foot();

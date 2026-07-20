@@ -16,7 +16,7 @@ import java.io.File
 enum class EnrollStep { DETAILS, PHOTO, CONFIRM }
 
 data class EnrollUi(
-    val keyfob: String = "",
+    val tagUid: String = "",
     val step: EnrollStep = EnrollStep.DETAILS,
     val name: String = "",
     val email: String = "",
@@ -34,10 +34,10 @@ data class EnrollUi(
 class EnrollVm(
     private val ctx: Context,
     private val sl: ServiceLocator,
-    keyfob: String,
+    tagUid: String,
 ) : ViewModel() {
 
-    private val _ui = MutableStateFlow(EnrollUi(keyfob = keyfob))
+    private val _ui = MutableStateFlow(EnrollUi(tagUid = tagUid))
     val ui = _ui.asStateFlow()
 
     fun setName(s: String)  = _ui.update { it.copy(name = s, error = null) }
@@ -75,7 +75,7 @@ class EnrollVm(
         viewModelScope.launch {
             _ui.update { it.copy(submitting = true, error = null) }
             sl.accountRepo.enroll(
-                keyfob = s.keyfob,
+                tagUid = s.tagUid,
                 name   = s.name.trim(),
                 email  = s.email.trim(),
                 phone  = s.phone.trim(),
@@ -92,12 +92,12 @@ class EnrollVm(
 
     private fun messageFor(t: Throwable): String = when {
         t !is ApiException -> "Couldn't reach the server. Check the connection and try again."
-        t.error == "already_enrolled"  -> "That keyfob already belongs to a customer."
+        t.error == "already_enrolled"  -> "That tag already belongs to a customer."
         t.error == "photo_rejected"    -> "The photo was rejected: ${t.detail ?: "unsupported image"}"
         t.error == "photo_required"    -> "A photo is required."
         t.error == "invalid_email"     -> "That email address doesn't look right."
         t.error == "name_required"     -> "Enter the customer's name."
-        t.error == "invalid_keyfob"    -> "That keyfob id isn't valid."
+        t.error == "invalid_tag_uid"    -> "That tag id isn't valid."
         t.error == "unauthorized"      -> "Your session expired. Sign in again."
         else -> "Enrollment failed (${t.error ?: "http ${t.status}"})."
     }
@@ -113,10 +113,10 @@ class EnrollVm(
     class Factory(
         private val ctx: Context,
         private val sl: ServiceLocator,
-        private val keyfob: String,
+        private val tagUid: String,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            EnrollVm(ctx.applicationContext, sl, keyfob) as T
+            EnrollVm(ctx.applicationContext, sl, tagUid) as T
     }
 }

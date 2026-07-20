@@ -12,6 +12,10 @@
 *.log
 error_log
 
+# ---- Database dumps / backups: contain customer PII, staff PIN hashes, and auth tokens — never commit ----
+backup_*.sql
+*.sql.gz
+
 # ---- Android build artifacts ----
 /android_os/.gradle/
 /android_os/.idea/

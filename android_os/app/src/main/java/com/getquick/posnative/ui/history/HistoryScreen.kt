@@ -376,7 +376,7 @@ private fun SaleCard(
                     }
                     Text(
                         "Ref ${sale.id.take(8)}…",
-                        color = Mute2, fontSize = 10.sp,
+                        color = Mute, fontSize = 10.sp,
                         modifier = Modifier.padding(top = 6.dp),
                     )
                 }

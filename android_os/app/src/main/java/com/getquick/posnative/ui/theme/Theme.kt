@@ -30,9 +30,11 @@ val Primary2    = Color(0xFF2563EB)
 val PrimaryTint = Color(0xFFDBEAFE)
 val PrimaryWash = Color(0xFFEFF6FF)
 val Accent      = Color(0xFF0891B2)
-val Good        = Color(0xFF059669)
-val Bad         = Color(0xFFDC2626)
-val Warn        = Color(0xFFD97706)
+// Semantic colors — darkened to the -700/-800 shades so they meet WCAG AA (4.5:1) both as text on
+// light surfaces AND as fills under white text (their previous -600 shades were ~3–4:1). Matches admin.
+val Good        = Color(0xFF047857)   // emerald-700
+val Bad         = Color(0xFFB91C1C)   // red-700
+val Warn        = Color(0xFF92400E)   // amber-800 (also passes on the amber offline-banner wash)
 
 private val LightColors = lightColorScheme(
     primary           = Primary,

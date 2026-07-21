@@ -129,6 +129,46 @@ layout_head('Settings');
 
 <div class="divider reveal reveal--2"></div>
 
+<section class="reveal reveal--2">
+  <div class="section">
+    <div class="section__head">
+      <h2 class="section__title">Export report</h2>
+      <span class="section__no">Download a CSV for a chosen period</span>
+    </div>
+    <div class="section__body">
+      <form method="get" action="export.php" style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:14px">
+        <label style="display:flex;flex-direction:column;gap:4px">
+          <span class="lbl" style="margin:0">Period</span>
+          <select name="tp">
+            <option value="day">Today</option>
+            <option value="week">Last 7 days</option>
+            <option value="month">Last 30 days</option>
+            <option value="year">Last 12 months</option>
+            <option value="all">All time</option>
+          </select>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px">
+          <span class="lbl" style="margin:0">Transactions status</span>
+          <select name="st">
+            <option value="all">All</option>
+            <option value="paid">Paid only</option>
+            <option value="owed">Owed only</option>
+          </select>
+        </label>
+        <button class="btn" type="submit" name="type" value="transactions">Download transactions</button>
+        <button class="btn btn--ghost" type="submit" name="type" value="summary">Download sales summary</button>
+      </form>
+      <p class="muted" style="font-size:12px;margin:12px 0 0">
+        <strong>Transactions</strong> = one row per sale (date, cashier, customer, tag, total, owed).
+        <strong>Sales summary</strong> = period totals plus breakdowns by cashier and item. The status
+        filter applies to the transactions export only.
+      </p>
+    </div>
+  </div>
+</section>
+
+<div class="divider reveal reveal--2"></div>
+
 <section class="reveal reveal--3">
   <div class="section">
     <div class="section__head">

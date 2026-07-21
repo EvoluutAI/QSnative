@@ -200,6 +200,7 @@ fun TopUpScreen(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
+                                .heightIn(min = 48.dp)          // ≥48dp touch target
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { activityExpanded = !activityExpanded }
                                 .padding(vertical = 6.dp),
@@ -256,6 +257,7 @@ fun TopUpScreen(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
+                                    .heightIn(min = 48.dp)      // ≥48dp touch target
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { pointsExpanded = !pointsExpanded }
                                     .padding(vertical = 6.dp),

@@ -54,6 +54,9 @@ $prows = db()->prepare("
 $prows->execute([$tagUid]);
 $pointsLedger = $prows->fetchAll();
 ?>
+<?php if (empty($hide_tag_toggle)): /* hidden on the customer profile — the Status card's
+                                       Active toggle covers it there; shown on the unassigned-tag
+                                       drill-down, where it's the only (de)activation control. */ ?>
 <div class="section__body">
   <div style="display:flex;align-items:center;gap:10px">
     <span class="lbl" style="margin:0">Tag active</span>
@@ -69,69 +72,61 @@ $pointsLedger = $prows->fetchAll();
     <?= $backHidden ?>
   </form>
 </div>
+<?php endif; ?>
 
-<div class="section__head" style="margin-top:22px">
-  <h2 class="section__title">Money
+<div class="section__head"<?= empty($hide_tag_toggle) ? ' style="margin-top:22px"' : '' ?>>
+  <h2 class="section__title">Transactions
     <?php if ((int)$tag['balance_cents'] < 0): ?>
       <span class="tag tag--bad">Open ticket · <?= fmt_money(-(int)$tag['balance_cents']) ?> owed</span>
     <?php endif; ?>
   </h2>
-  <span class="section__no">Top-ups · charges · adjustments</span>
+  <span class="section__no">Tag <?= h($tagUid) ?> · <?= $tag['active'] ? 'active' : 'deactivated' ?> · money &amp; points, newest first</span>
 </div>
+<?php
+// Merge the money ledger and the points ledger into one time-ordered feed. Money rows show a $
+// amount + $ balance; points rows show a pts amount + pts balance — the unit disambiguates them.
+$feed = [];
+foreach ($ledger as $r) {
+    $lines = $r['transaction_id'] ? ($itemsByTx[$r['transaction_id']] ?? []) : [];
+    $detail = $lines
+        ? implode(' · ', array_map(fn($it) => (int)$it['qty'] . '× ' . $it['name_snapshot'], $lines))
+        : (string)($r['note'] ?? '');
+    $feed[] = ['ts' => $r['created_at'], 'kind' => 'money', 'type' => $r['type'],
+               'delta' => (int)$r['amount_cents'], 'balance' => (int)$r['balance_after_cents'],
+               'detail' => $detail, 'staff' => $r['staff']];
+}
+foreach ($pointsLedger as $r) {
+    $feed[] = ['ts' => $r['created_at'], 'kind' => 'points', 'type' => $r['type'],
+               'delta' => (int)$r['points_delta'], 'balance' => (int)$r['points_after'],
+               'detail' => $r['activity_name'] ?? $r['reward_name'] ?? $r['note'] ?? '', 'staff' => $r['staff']];
+}
+usort($feed, fn($a, $b) => strcmp((string)$b['ts'], (string)$a['ts']));
+?>
 <table class="t">
   <thead><tr>
     <th>When · UTC</th><th>Type</th><th class="right">Amount</th>
-    <th class="right">Balance after</th><th>Staff</th><th>Note</th>
-  </tr></thead>
-  <tbody>
-  <?php if (!$ledger): ?>
-    <tr><td colspan="6" class="muted" style="padding:20px">No money activity yet.</td></tr>
-  <?php else: foreach ($ledger as $r): $amt = (int)$r['amount_cents'];
-        $lines = $r['transaction_id'] ? ($itemsByTx[$r['transaction_id']] ?? []) : []; ?>
-    <tr>
-      <td class="mono" style="font-size:12px"><?= h(date('M j, H:i', strtotime($r['created_at']))) ?></td>
-      <td><span class="tag <?= $r['type']==='charge'?'tag--blue':($r['type']==='topup'?'tag--good':'') ?>"><?= h($r['type']) ?></span></td>
-      <td class="right price" style="color:<?= $amt < 0 ? 'var(--bad,#dc2626)' : 'var(--good,#16a34a)' ?>">
-        <?= ($amt >= 0 ? '+' : '−') . ltrim(fmt_money(abs($amt)), '$') ?>
-      </td>
-      <td class="right price"><?= fmt_money((int)$r['balance_after_cents']) ?></td>
-      <td><?= h($r['staff'] ?? '—') ?></td>
-      <td class="muted" style="font-size:12px">
-        <?php if ($lines): ?>
-          <?php foreach ($lines as $it): ?>
-            <div><?= (int)$it['qty'] ?>× <?= h($it['name_snapshot']) ?> · <?= fmt_money((int)$it['line_total_cents']) ?></div>
-          <?php endforeach; ?>
-        <?php else: ?>
-          <?= h($r['note'] ?? '') ?>
-        <?php endif; ?>
-      </td>
-    </tr>
-  <?php endforeach; endif; ?>
-  </tbody>
-</table>
-
-<div class="section__head" style="margin-top:22px">
-  <h2 class="section__title">Points</h2>
-  <span class="section__no">Earn · redeem · adjustments</span>
-</div>
-<table class="t">
-  <thead><tr>
-    <th>When · UTC</th><th>Type</th><th class="right">Points</th>
     <th class="right">Balance after</th><th>Detail</th><th>Staff</th>
   </tr></thead>
   <tbody>
-  <?php if (!$pointsLedger): ?>
-    <tr><td colspan="6" class="muted" style="padding:20px">No points activity yet.</td></tr>
-  <?php else: foreach ($pointsLedger as $r): $pd = (int)$r['points_delta'];
-        $detail = $r['activity_name'] ?? $r['reward_name'] ?? $r['note'] ?? ''; ?>
+  <?php if (!$feed): ?>
+    <tr><td colspan="6" class="muted" style="padding:20px">No activity on this tag yet.</td></tr>
+  <?php else: foreach ($feed as $r):
+        $isMoney = $r['kind'] === 'money';
+        $d = (int)$r['delta'];
+        $typeClass = in_array($r['type'], ['topup','earn'], true) ? 'tag--good'
+                   : (in_array($r['type'], ['charge','redeem','spend'], true) ? 'tag--blue' : ''); ?>
     <tr>
-      <td class="mono" style="font-size:12px"><?= h(date('M j, H:i', strtotime($r['created_at']))) ?></td>
-      <td><span class="tag <?= $r['type']==='earn'?'tag--good':($r['type']==='redeem'||$r['type']==='spend'?'tag--blue':'') ?>"><?= h($r['type']) ?></span></td>
-      <td class="right price" style="color:<?= $pd < 0 ? 'var(--bad,#dc2626)' : 'var(--good,#16a34a)' ?>">
-        <?= ($pd >= 0 ? '+' : '−') . abs($pd) ?>
+      <td class="mono" style="font-size:12px"><?= h(date('M j, H:i', strtotime($r['ts']))) ?></td>
+      <td><span class="tag <?= $typeClass ?>"><?= h($r['type']) ?></span></td>
+      <td class="right price" style="color:<?= $d < 0 ? 'var(--bad,#dc2626)' : 'var(--good,#16a34a)' ?>">
+        <?php if ($isMoney): ?>
+          <?= ($d >= 0 ? '+' : '−') . fmt_money(abs($d)) ?>
+        <?php else: ?>
+          <?= ($d >= 0 ? '+' : '−') . abs($d) ?> pts
+        <?php endif; ?>
       </td>
-      <td class="right price"><?= (int)$r['points_after'] ?></td>
-      <td class="muted" style="font-size:12px"><?= h($detail) ?></td>
+      <td class="right price"><?= $isMoney ? fmt_money((int)$r['balance']) : ((int)$r['balance'] . ' pts') ?></td>
+      <td class="muted" style="font-size:12px"><?= h($r['detail']) ?></td>
       <td><?= h($r['staff'] ?? '—') ?></td>
     </tr>
   <?php endforeach; endif; ?>

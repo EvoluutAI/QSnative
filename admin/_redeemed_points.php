@@ -12,12 +12,15 @@
 $redeemed_reveal = $redeemed_reveal ?? 'reveal--4';
 $rp_customer_id  = isset($rp_customer_id) ? (int) $rp_customer_id : null;
 $rp_scoped       = $rp_customer_id !== null;
+$rp_since        = isset($rp_since) ? (string) $rp_since : null;   // period lower-bound (dashboard only)
 $rp_expanded     = (($_GET['rp_all'] ?? '') === '1');   // "See more" toggle
 $rp_limit        = $rp_expanded ? 500 : 10;
 
-// type='redeem', optionally narrowed to one customer's tags (tag_uid is unique in tag_accounts,
-// so the LEFT JOIN never fans out the count).
-$rp_cond = "pl.type = 'redeem'" . ($rp_scoped ? " AND ta.customer_id = :cid" : "");
+// type='redeem', optionally narrowed to one customer's tags and/or a period. (tag_uid is unique in
+// tag_accounts, so the LEFT JOIN never fans out the count.)
+$rp_cond = "pl.type = 'redeem'"
+    . ($rp_scoped ? " AND ta.customer_id = :cid" : "")
+    . ($rp_since !== null ? " AND pl.created_at >= :since" : "");
 
 $rp_countStmt = db()->prepare("
     SELECT COUNT(*)
@@ -25,6 +28,7 @@ $rp_countStmt = db()->prepare("
     LEFT JOIN tag_accounts ta ON ta.tag_uid = pl.tag_uid
     WHERE $rp_cond");
 if ($rp_scoped) $rp_countStmt->bindValue(':cid', $rp_customer_id, PDO::PARAM_INT);
+if ($rp_since !== null) $rp_countStmt->bindValue(':since', $rp_since);
 $rp_countStmt->execute();
 $rp_total = (int) $rp_countStmt->fetchColumn();
 
@@ -42,6 +46,7 @@ $rp_listStmt = db()->prepare("
     ORDER BY pl.id DESC
     LIMIT " . (int) $rp_limit);
 if ($rp_scoped) $rp_listStmt->bindValue(':cid', $rp_customer_id, PDO::PARAM_INT);
+if ($rp_since !== null) $rp_listStmt->bindValue(':since', $rp_since);
 $rp_listStmt->execute();
 $redeemed = $rp_listStmt->fetchAll();
 ?>

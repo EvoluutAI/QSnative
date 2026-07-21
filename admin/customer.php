@@ -30,9 +30,12 @@ layout_head('Customer · ' . $cust['name']);
 ?>
 
 <div class="pagehead reveal">
-  <div>
-    <h1 class="pagehead__title"><?= h($cust['name']) ?></h1>
-    <p class="pagehead__sub">Customer profile · #<?= $id ?></p>
+  <div style="display:flex;align-items:center;gap:16px">
+    <?= customer_avatar($cust, 64) ?>
+    <div>
+      <h1 class="pagehead__title"><?= h($cust['name']) ?></h1>
+      <p class="pagehead__sub">Customer profile · #<?= $id ?></p>
+    </div>
   </div>
   <a class="btn btn--ghost" href="customers.php">&larr; All customers</a>
 </div>
@@ -122,7 +125,7 @@ layout_head('Customer · ' . $cust['name']);
           </div>
           <div class="muted" style="font-size:13px;margin-bottom:16px">
             Balance <?= fmt_money((int)$tag['balance_cents']) ?> · <?= (int)$tag['points_balance'] ?> pts
-            · <a href="#tag-history">history &darr;</a>
+            · <a href="#tag-history">transactions &darr;</a>
             <?php if ((int)$tag['balance_cents'] < 0): ?>
               <span class="tag tag--bad">Open ticket · <?= fmt_money(-(int)$tag['balance_cents']) ?> owed</span>
             <?php endif; ?>
@@ -179,13 +182,8 @@ include __DIR__ . '/_redeemed_points.php';
 <?php if ($tags): ?>
   <?php foreach ($tags as $i => $b): ?>
     <section class="section reveal reveal--4" <?= $i === 0 ? 'id="tag-history"' : '' ?> style="margin-top:22px">
-      <div class="section__head">
-        <h2 class="section__title">History</h2>
-        <span class="section__no">
-          Tag <?= h($b['tag_uid']) ?> · <?= (int)$b['active'] === 1 ? 'active' : 'deactivated' ?>
-        </span>
-      </div>
       <?php $tag = $b; $backHidden = '<input type="hidden" name="back_id" value="' . $id . '">';
+            $hide_tag_toggle = true;   // Status card above already has the Active toggle here
             include __DIR__ . '/_tag_detail.php'; ?>
     </section>
   <?php endforeach; ?>

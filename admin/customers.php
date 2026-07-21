@@ -196,10 +196,6 @@ if ($detailTagUid !== '' && preg_match('/^\d{1,32}$/', $detailTagUid)) {
       <div class="empty"><div class="empty__title">No tag with tag_uid <?= h($detailTagUid) ?></div></div>
     <?php else: ?>
       <section class="section reveal reveal--1">
-        <div class="section__head">
-          <h2 class="section__title">History</h2>
-          <span class="section__no">Money &amp; points activity for this tag</span>
-        </div>
         <?php $backHidden = '<input type="hidden" name="back_tag" value="' . h($detailTagUid) . '">';
               include __DIR__ . '/_tag_detail.php'; ?>
       </section>
@@ -244,15 +240,7 @@ $reachable = (int)db()->query("
 ")->fetchColumn();
 
 layout_head('Customers');
-
-/** Photo thumbnail, or initials when there is no photo. */
-function customer_avatar(array $c, int $size = 44): string {
-    if (!empty($c['photo_url'])) {
-        return '<div style="width:' . $size . 'px;height:' . $size . 'px;border-radius:50%;background:#f1f5f9 url(\'' . h($c['photo_url']) . '\') center/cover;border:1px solid var(--rule)"></div>';
-    }
-    return '<div style="width:' . $size . 'px;height:' . $size . 'px;border-radius:50%;background:var(--paper-3);display:grid;place-items:center;color:var(--mute-2);font-size:14px;font-weight:600">'
-        . h(initials((string)$c['name'])) . '</div>';
-}
+// customer_avatar() now lives in _admin_bootstrap.php (shared with the customer profile).
 ?>
 
 <div class="pagehead reveal">

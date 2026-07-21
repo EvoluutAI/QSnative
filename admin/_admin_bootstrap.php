@@ -104,6 +104,16 @@ function initials(string $name): string {
     return mb_strtoupper($a . ($b !== $a ? $b : ''));
 }
 
+/** Circular customer photo, or initials when there is no photo. Shared by the
+ *  customers roster and the customer profile. photo_url is stored relative to admin/. */
+function customer_avatar(array $c, int $size = 44): string {
+    if (!empty($c['photo_url'])) {
+        return '<div style="width:' . $size . 'px;height:' . $size . 'px;border-radius:50%;background:#f1f5f9 url(\'' . h($c['photo_url']) . '\') center/cover;border:1px solid var(--rule)"></div>';
+    }
+    return '<div style="width:' . $size . 'px;height:' . $size . 'px;border-radius:50%;background:var(--paper-3);display:grid;place-items:center;color:var(--mute-2);font-size:' . (int)round($size * 0.32) . 'px;font-weight:600">'
+        . h(initials((string)$c['name'])) . '</div>';
+}
+
 // ---------- Auth ----------
 function admin_user(): ?array {
     if (empty($_SESSION['admin_user_id'])) return null;

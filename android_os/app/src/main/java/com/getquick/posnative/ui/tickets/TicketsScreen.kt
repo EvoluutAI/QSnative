@@ -194,7 +194,7 @@ private fun OpenTicketCard(ticket: OpenTicketDto, onClick: () -> Unit) {
         }
 
         Column(horizontalAlignment = Alignment.End) {
-            Text("owes", color = Mute2, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+            Text("owes", color = Mute, fontSize = 10.sp, fontWeight = FontWeight.Medium)
             Text(
                 ticket.outstanding_cents.formatMoney(),
                 color = Bad, fontWeight = FontWeight.Black, fontSize = 17.sp,

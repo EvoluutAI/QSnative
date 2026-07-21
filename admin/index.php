@@ -24,15 +24,15 @@ $cashier_q = db()->prepare("SELECT COUNT(DISTINCT user_id) FROM transactions WHE
 $cashier_q->execute([$start, $end]);
 $cashier_count = (int)$cashier_q->fetchColumn();
 
-// ---- Transactions window: paid + owed together, filterable by time and status. ----
-// "Owed" = the tag charge this sale created left the balance negative (it ran an open ticket);
-// "Paid" = cash, or the tag covered it. So outstanding activity and normal sales share one window.
-$tx_period = $_GET['tp'] ?? 'day';                       // day | week | month | year | all
-$tx_status = $_GET['st'] ?? 'all';                       // all | paid | owed
+// ---- Activity feed: sales + point redemptions, merged newest-first, filterable by period + type. ----
+// A "sale" that ran the tag negative shows an "Owed" badge (that's an open ticket, still visible here);
+// a redemption is a loyalty reward spend. Open Tickets as a live list is folded into this feed.
+$tx_period = $_GET['tp']  ?? 'day';                      // day | week | month | year | all
+$act       = $_GET['act'] ?? 'all';                      // all | sales | redeem  (activity type)
 if (!in_array($tx_period, ['day','week','month','year','all'], true)) $tx_period = 'day';
-if (!in_array($tx_status, ['all','paid','owed'], true))               $tx_status = 'all';
-$tx_expanded = (($_GET['all'] ?? '') === '1');   // "See more" reveals the full list
-$tx_limit    = $tx_expanded ? 1000 : 10;         // collapsed = first 10 rows
+if (!in_array($act, ['all','sales','redeem'], true))                  $act = 'all';
+$act_expanded = (($_GET['all'] ?? '') === '1');   // "See more" reveals the full list
+$act_limit    = $act_expanded ? 500 : 10;         // collapsed = first 10 rows
 
 $nowTs = time();
 $tx_start = match ($tx_period) {
@@ -42,74 +42,85 @@ $tx_start = match ($tx_period) {
     'all'   => '1970-01-01 00:00:00',
     default => gmdate('Y-m-d 00:00:00', $nowTs),          // day = today (UTC)
 };
-$tx_status_cond =
-    $tx_status === 'paid' ? " AND (tl.balance_after_cents IS NULL OR tl.balance_after_cents >= 0)"
-  : ($tx_status === 'owed' ? " AND tl.balance_after_cents < 0" : "");
 
-// CSV export of the currently-filtered transactions (the far-right "Export CSV" button).
-// Runs before any HTML output so the download headers are clean. Honours the same tp/st filters.
-if (($_GET['export'] ?? '') === 'csv') {
-    $exp = db()->prepare("
-        SELECT t.client_created_at, u.name AS cashier, c.name AS customer_name, tl.tag_uid,
-               t.payment_type, t.total_cents, tl.balance_after_cents AS bal_after, t.id
+// Transaction CSV / sales-summary export lives in Settings → "Export report" (admin/export.php).
+
+// Build the merged feed. Sales and redemptions have different shapes, so we normalise each into a
+// common activity row, then sort by time. Each source is capped at $act_limit, so the merged
+// top-$act_limit is the true newest set. $act narrows to one type; the counts drive "See more".
+$activity = [];
+$sales_count = 0;
+$redeem_count = 0;
+
+if ($act !== 'redeem') {
+    $sc = db()->prepare("SELECT COUNT(*) FROM transactions WHERE client_created_at >= ?");
+    $sc->execute([$tx_start]);
+    $sales_count = (int)$sc->fetchColumn();
+
+    $ss = db()->prepare("
+        SELECT t.id, t.total_cents, t.payment_type, t.client_created_at AS ts,
+               tl.balance_after_cents AS bal_after, tl.tag_uid,
+               c.id AS customer_id, c.name AS customer_name
         FROM transactions t
-        LEFT JOIN users u         ON u.id = t.user_id
         LEFT JOIN tag_ledger tl   ON tl.transaction_id = t.id AND tl.type = 'charge'
         LEFT JOIN tag_accounts ta ON ta.tag_uid = tl.tag_uid
         LEFT JOIN customers c     ON c.id = ta.customer_id
-        WHERE t.client_created_at >= ?" . $tx_status_cond . "
+        WHERE t.client_created_at >= ?
         ORDER BY t.client_created_at DESC
-        LIMIT 10000");
-    $exp->execute([$tx_start]);
-
-    $fname = 'transactions_' . $tx_period . '_' . $tx_status . '_' . gmdate('Ymd_His') . '.csv';
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="' . $fname . '"');
-    $out = fopen('php://output', 'w');
-    fputcsv($out, ['Date (UTC)', 'Cashier', 'Customer', 'Tag UID', 'Method', 'Status', 'Total', 'Owed', 'Reference']);
-    foreach ($exp->fetchAll() as $r) {
+        LIMIT " . (int)$act_limit);
+    $ss->execute([$tx_start]);
+    foreach ($ss->fetchAll() as $r) {
         $bal  = $r['bal_after'];
         $owed = ($bal !== null && (int)$bal < 0) ? -(int)$bal : 0;
-        fputcsv($out, [
-            gmdate('Y-m-d H:i:s', strtotime($r['client_created_at'])),
-            $r['cashier'] ?? '',
-            $r['customer_name'] ?? '',
-            $r['tag_uid'] ?? '',
-            $r['payment_type'],
-            $owed > 0 ? 'Owed' : 'Paid',
-            number_format((int)$r['total_cents'] / 100, 2, '.', ''),
-            $owed > 0 ? number_format($owed / 100, 2, '.', '') : '',
-            $r['id'],
-        ]);
+        $activity[] = [
+            'ts'          => $r['ts'],
+            'kind'        => 'sale',
+            'owed'        => $owed,
+            'customer'    => $r['customer_name'],
+            'customer_id' => $r['customer_id'] ? (int)$r['customer_id'] : null,
+            'tag_uid'     => $r['tag_uid'],
+            'detail'      => $r['payment_type'] === 'rfid' ? 'Tag' : ucfirst((string)$r['payment_type']),
+            'money_cents' => (int)$r['total_cents'],
+            'points'      => null,
+        ];
     }
-    fclose($out);
-    exit;
 }
 
-$txStmt = db()->prepare("
-    SELECT t.id, t.total_cents, t.payment_type, t.status, t.client_created_at,
-           u.name AS cashier, tl.balance_after_cents AS bal_after,
-           c.id AS customer_id, c.name AS customer_name
-    FROM transactions t
-    LEFT JOIN users u         ON u.id = t.user_id
-    LEFT JOIN tag_ledger tl   ON tl.transaction_id = t.id AND tl.type = 'charge'
-    LEFT JOIN tag_accounts ta ON ta.tag_uid = tl.tag_uid
-    LEFT JOIN customers c     ON c.id = ta.customer_id
-    WHERE t.client_created_at >= ?" . $tx_status_cond . "
-    ORDER BY t.client_created_at DESC
-    LIMIT " . (int)$tx_limit);
-$txStmt->execute([$tx_start]);
-$txns = $txStmt->fetchAll();
+if ($act !== 'sales') {
+    $rc = db()->prepare("SELECT COUNT(*) FROM points_ledger WHERE type = 'redeem' AND created_at >= ?");
+    $rc->execute([$tx_start]);
+    $redeem_count = (int)$rc->fetchColumn();
 
-$txSumStmt = db()->prepare("
-    SELECT COUNT(*) AS n, COALESCE(SUM(t.total_cents),0) AS gross,
-           COALESCE(SUM(CASE WHEN tl.balance_after_cents < 0 THEN -tl.balance_after_cents ELSE 0 END),0) AS owed
-    FROM transactions t
-    LEFT JOIN tag_ledger tl ON tl.transaction_id = t.id AND tl.type = 'charge'
-    WHERE t.client_created_at >= ?" . $tx_status_cond . "
-");
-$txSumStmt->execute([$tx_start]);
-$tx_totals = $txSumStmt->fetch();
+    $rs = db()->prepare("
+        SELECT pl.created_at AS ts, pl.points_delta, pl.tag_uid,
+               rw.name AS reward_name, c.id AS customer_id, c.name AS customer_name
+        FROM points_ledger pl
+        LEFT JOIN rewards rw      ON rw.id = pl.reward_id
+        LEFT JOIN tag_accounts ta ON ta.tag_uid = pl.tag_uid
+        LEFT JOIN customers c     ON c.id = ta.customer_id
+        WHERE pl.type = 'redeem' AND pl.created_at >= ?
+        ORDER BY pl.id DESC
+        LIMIT " . (int)$act_limit);
+    $rs->execute([$tx_start]);
+    foreach ($rs->fetchAll() as $r) {
+        $activity[] = [
+            'ts'          => $r['ts'],
+            'kind'        => 'redeem',
+            'owed'        => 0,
+            'customer'    => $r['customer_name'],
+            'customer_id' => $r['customer_id'] ? (int)$r['customer_id'] : null,
+            'tag_uid'     => $r['tag_uid'],
+            'detail'      => $r['reward_name'] ?? '—',
+            'money_cents' => null,
+            'points'      => (int)$r['points_delta'],
+        ];
+    }
+}
+
+// Newest first, then slice to the display limit (timestamps are fixed-width UTC strings).
+usort($activity, fn($a, $b) => strcmp((string)$b['ts'], (string)$a['ts']));
+$act_total = $sales_count + $redeem_count;
+$activity  = array_slice($activity, 0, $act_limit);
 
 // Filter chip renderer (each link preserves the other filter param).
 $tx_chip = function (string $param, string $value, string $label, string $current, array $keep): string {
@@ -123,7 +134,8 @@ $tx_chip = function (string $param, string $value, string $label, string $curren
         . h($label) . '</a>';
 };
 
-// Outstanding balances — tags running a tab (a negative stored-value balance = money owed).
+// Outstanding balances — the all-time total owed (a snapshot). Shown only as the "Open Tickets"
+// stat in the top row now that open tickets are folded into the feed as "Owed" sales.
 $os_sum = db()->query("
     SELECT COUNT(*) AS n, COALESCE(SUM(-balance_cents), 0) AS owed
     FROM tag_accounts
@@ -131,17 +143,6 @@ $os_sum = db()->query("
 ")->fetch();
 $outstanding_count = (int)$os_sum['n'];
 $outstanding_total = (int)$os_sum['owed'];
-
-$ot_expanded = (($_GET['ot_all'] ?? '') === '1');   // Open Tickets "See more" toggle
-$ot_limit    = $ot_expanded ? 500 : 10;
-$outstanding_list = db()->query("
-    SELECT ta.tag_uid, ta.balance_cents, ta.updated_at,
-           c.id AS customer_id, c.name AS customer_name, c.phone AS customer_phone
-    FROM tag_accounts ta
-    LEFT JOIN customers c ON c.id = ta.customer_id
-    WHERE ta.balance_cents < 0
-    ORDER BY ta.balance_cents ASC
-    LIMIT " . (int)$ot_limit)->fetchAll();
 
 $gross_today  = (int)$today_stats['gross'];
 [$gross_w, $gross_f] = fmt_money_parts($gross_today);
@@ -205,84 +206,94 @@ layout_head('Dashboard');
   </div>
 </section>
 
+<!-- Page-level period filter — scopes the Activity feed below. -->
+<div class="reveal reveal--2" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:26px 0 10px">
+  <span style="font-size:11px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:0.06em">Period</span>
+  <div style="display:flex;gap:6px;flex-wrap:wrap">
+    <?= $tx_chip('tp','day','Day',$tx_period,['act'=>$act]) ?>
+    <?= $tx_chip('tp','week','Week',$tx_period,['act'=>$act]) ?>
+    <?= $tx_chip('tp','month','Month',$tx_period,['act'=>$act]) ?>
+    <?= $tx_chip('tp','year','Year',$tx_period,['act'=>$act]) ?>
+    <?= $tx_chip('tp','all','All',$tx_period,['act'=>$act]) ?>
+  </div>
+</div>
+
 <section class="section reveal reveal--2">
   <div class="section__head">
     <h2 class="section__title">
       Transactions
-      <span class="section__title__count"><?= (int)$tx_totals['n'] ?></span>
+      <span class="section__title__count"><?= $act_total ?></span>
     </h2>
-    <span class="section__no"><?= fmt_money((int)$tx_totals['gross']) ?> gross · <?= fmt_money((int)$tx_totals['owed']) ?> owed</span>
+    <span class="section__no">Sales &amp; point redemptions</span>
   </div>
   <div class="section__body">
-    <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center">
+    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+      <span style="font-size:11px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:0.06em">Show</span>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <?= $tx_chip('tp','day','Day',$tx_period,['st'=>$tx_status]) ?>
-        <?= $tx_chip('tp','week','Week',$tx_period,['st'=>$tx_status]) ?>
-        <?= $tx_chip('tp','month','Month',$tx_period,['st'=>$tx_status]) ?>
-        <?= $tx_chip('tp','year','Year',$tx_period,['st'=>$tx_status]) ?>
-        <?= $tx_chip('tp','all','All',$tx_period,['st'=>$tx_status]) ?>
+        <?= $tx_chip('act','all','All',$act,['tp'=>$tx_period]) ?>
+        <?= $tx_chip('act','sales','Sales',$act,['tp'=>$tx_period]) ?>
+        <?= $tx_chip('act','redeem','Redemptions',$act,['tp'=>$tx_period]) ?>
       </div>
-      <div style="width:1px;align-self:stretch;min-height:22px;background:#e2e8f0"></div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <?= $tx_chip('st','all','All',$tx_status,['tp'=>$tx_period]) ?>
-        <?= $tx_chip('st','paid','Paid',$tx_status,['tp'=>$tx_period]) ?>
-        <?= $tx_chip('st','owed','Owed',$tx_status,['tp'=>$tx_period]) ?>
-      </div>
-      <a href="?<?= h(http_build_query(['tp'=>$tx_period,'st'=>$tx_status,'export'=>'csv'])) ?>"
-         style="margin-left:auto;display:inline-block;padding:7px 15px;border-radius:999px;background:var(--good,#16a34a);color:#fff;font-size:12.5px;font-weight:700;text-decoration:none">Export CSV</a>
     </div>
   </div>
-  <?php if (!$txns): ?>
+  <?php if (!$activity): ?>
     <div class="empty">
-      <div class="empty__title">No transactions</div>
-      <p>Nothing matches this filter. Try a wider period, or a different status.</p>
+      <div class="empty__title">No activity</div>
+      <p>Nothing in this period. Try a wider period, or a different type.</p>
     </div>
   <?php else: ?>
   <div class="section__body section__body--flush">
-    <table class="t">
-      <thead><tr>
-        <th>When · UTC</th>
-        <th>Cashier</th>
-        <th>Customer</th>
-        <th>Method</th>
-        <th>Status</th>
-        <th class="right">Total</th>
-        <th>Reference</th>
-      </tr></thead>
-      <tbody>
-      <?php foreach ($txns as $r):
-        $bal  = $r['bal_after'];
-        $owed = ($bal !== null && (int)$bal < 0) ? -(int)$bal : 0;
-        $href = $r['customer_id'] ? 'customer.php?id=' . (int)$r['customer_id'] : null; ?>
-        <tr<?= $href ? ' data-href="' . h($href) . '"' : '' ?>>
-          <td class="num"><?= h(date('M j, H:i', strtotime($r['client_created_at']))) ?></td>
-          <td><?= h($r['cashier'] ?? '—') ?></td>
-          <td><?= h($r['customer_name'] ?? '—') ?></td>
-          <td><span class="tag tag--<?= $r['payment_type']==='rfid'?'blue':'cyan' ?>"><?= h($r['payment_type']) ?></span></td>
-          <td>
-            <?php if ($owed > 0): ?>
-              <span class="tag tag--bad">Owed <?= fmt_money($owed) ?></span>
-            <?php else: ?>
-              <span class="tag <?= $r['status']==='paid'?'tag--good':'tag--warn' ?>"><?= h($r['status']) ?></span>
-            <?php endif; ?>
-          </td>
-          <td class="right price"><?= fmt_money((int)$r['total_cents']) ?></td>
-          <td class="code"><?= h(substr($r['id'], 0, 8)) ?>…</td>
-        </tr>
-      <?php endforeach; ?>
-      </tbody>
-    </table>
+    <div style="overflow-x:auto">
+      <table class="t">
+        <thead><tr>
+          <th>When · UTC</th>
+          <th>Type</th>
+          <th>Customer</th>
+          <th>Tag UID</th>
+          <th>Detail</th>
+          <th class="right">Amount</th>
+        </tr></thead>
+        <tbody>
+        <?php foreach ($activity as $a):
+          $href = $a['customer_id'] ? 'customer.php?id=' . $a['customer_id']
+                : ($a['tag_uid'] ? 'customers.php?tag=' . urlencode($a['tag_uid']) : null); ?>
+          <tr<?= $href ? ' data-href="' . h($href) . '"' : '' ?>>
+            <td class="num"><?= h(date('M j, H:i', strtotime($a['ts']))) ?></td>
+            <td>
+              <?php if ($a['kind'] === 'redeem'): ?>
+                <span class="tag tag--blue">Redeemed</span>
+              <?php elseif ($a['owed'] > 0): ?>
+                <span class="tag tag--bad">Owed</span>
+              <?php else: ?>
+                <span class="tag tag--good">Paid</span>
+              <?php endif; ?>
+            </td>
+            <td><?= h($a['customer'] ?? '—') ?></td>
+            <td class="code"><?= h($a['tag_uid'] ?? '—') ?></td>
+            <td><?= h($a['detail']) ?></td>
+            <td class="right price">
+              <?php if ($a['kind'] === 'redeem'): ?>
+                <span style="color:var(--primary)"><?= (int)$a['points'] ?> pts</span>
+              <?php else: ?>
+                <span style="color:<?= $a['owed'] > 0 ? 'var(--bad)' : 'var(--ink)' ?>"><?= fmt_money((int)$a['money_cents']) ?></span>
+              <?php endif; ?>
+            </td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
   </div>
-    <?php if (!$tx_expanded && (int)$tx_totals['n'] > 10): ?>
+    <?php if (!$act_expanded && $act_total > 10): ?>
       <div style="padding:14px 16px;text-align:center;border-top:1px solid #eef2f6">
-        <a href="?<?= h(http_build_query(['tp'=>$tx_period,'st'=>$tx_status,'all'=>'1'])) ?>"
+        <a href="?<?= h(http_build_query(['tp'=>$tx_period,'act'=>$act,'all'=>'1'])) ?>"
            style="display:inline-block;padding:9px 20px;border-radius:10px;background:var(--ink,#0f172a);color:#fff;font-size:13px;font-weight:600;text-decoration:none">
-          See all <?= (int)$tx_totals['n'] ?> transactions
+          See all <?= $act_total ?> events
         </a>
       </div>
-    <?php elseif ($tx_expanded && (int)$tx_totals['n'] > 10): ?>
+    <?php elseif ($act_expanded && $act_total > 10): ?>
       <div style="padding:14px 16px;text-align:center;border-top:1px solid #eef2f6">
-        <a href="?<?= h(http_build_query(['tp'=>$tx_period,'st'=>$tx_status])) ?>"
+        <a href="?<?= h(http_build_query(['tp'=>$tx_period,'act'=>$act])) ?>"
            style="display:inline-block;padding:9px 20px;border-radius:10px;background:#fff;border:1px solid #e2e8f0;color:var(--ink-3,#475569);font-size:13px;font-weight:600;text-decoration:none">
           Show less
         </a>
@@ -291,64 +302,8 @@ layout_head('Dashboard');
   <?php endif; ?>
 </section>
 
-<section class="section reveal reveal--3">
-  <div class="section__head">
-    <h2 class="section__title">
-      Open Tickets
-      <span class="section__title__count"><?= $outstanding_count ?></span>
-    </h2>
-    <span class="section__no"><?= fmt_money($outstanding_total) ?> owed total</span>
-  </div>
-  <?php if (!$outstanding_list): ?>
-    <div class="empty">
-      <div class="empty__title">No open tickets</div>
-      <p>A customer's open ticket — their unpaid, itemized balance — appears here once a short tag is charged.</p>
-    </div>
-  <?php else: ?>
-  <div class="section__body section__body--flush">
-    <table class="t">
-      <thead><tr>
-        <th>Customer</th>
-        <th>Phone</th>
-        <th>Tag UID</th>
-        <th class="right">Owed</th>
-        <th>Last activity · UTC</th>
-      </tr></thead>
-      <tbody>
-      <?php foreach ($outstanding_list as $o): ?>
-        <?php $os_href = $o['customer_id']
-            ? 'customer.php?id=' . (int)$o['customer_id']
-            : 'customers.php?tag=' . urlencode($o['tag_uid']); ?>
-        <tr data-href="<?= h($os_href) ?>">
-          <td><?= h($o['customer_name'] ?? '—') ?></td>
-          <td><?= h($o['customer_phone'] ?? '—') ?></td>
-          <td class="code"><?= h($o['tag_uid']) ?></td>
-          <td class="right"><span class="tag tag--bad"><?= fmt_money(-(int)$o['balance_cents']) ?></span></td>
-          <td class="num"><?= h(date('M j, H:i', strtotime($o['updated_at']))) ?></td>
-        </tr>
-      <?php endforeach; ?>
-      </tbody>
-    </table>
-  </div>
-    <?php if (!$ot_expanded && $outstanding_count > 10): ?>
-      <div style="padding:14px 16px;text-align:center;border-top:1px solid #eef2f6">
-        <a href="?<?= h(http_build_query(array_merge($_GET, ['ot_all'=>'1']))) ?>"
-           style="display:inline-block;padding:9px 20px;border-radius:10px;background:var(--ink,#0f172a);color:#fff;font-size:13px;font-weight:600;text-decoration:none">
-          See all <?= $outstanding_count ?> open tickets
-        </a>
-      </div>
-    <?php elseif ($ot_expanded && $outstanding_count > 10): ?>
-      <div style="padding:14px 16px;text-align:center;border-top:1px solid #eef2f6">
-        <a href="?<?= h(http_build_query(array_diff_key($_GET, ['ot_all'=>1]))) ?>"
-           style="display:inline-block;padding:9px 20px;border-radius:10px;background:#fff;border:1px solid #e2e8f0;color:var(--ink-3,#475569);font-size:13px;font-weight:600;text-decoration:none">
-          Show less
-        </a>
-      </div>
-    <?php endif; ?>
-  <?php endif; ?>
-</section>
-
-<?php include __DIR__ . '/_redeemed_points.php'; ?>
+<!-- Open Tickets + Redeemed Points windows are folded into the Activity feed above.
+     (Open Tickets' all-time total still shows as the "Open Tickets" stat in the top row.) -->
 
 <section class="reveal reveal--4" style="margin-top:32px">
   <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:14px">

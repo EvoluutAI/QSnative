@@ -15,6 +15,7 @@ import com.getquick.posnative.data.SaleRepo
 import com.getquick.posnative.data.SessionStore
 import com.getquick.posnative.data.SyncManager
 import com.getquick.posnative.db.AppDb
+import com.getquick.posnative.db.MIGRATION_7_8
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,9 +48,11 @@ class ServiceLocator(ctx: Context) {
 
     val session: SessionStore = SessionStore(ctx)
 
+    // Every schema change needs a migration here: the fallback wipes the device's Room data,
+    // and unsynced sales in that queue exist nowhere else yet.
     val db: AppDb = Room.databaseBuilder(
         ctx.applicationContext, AppDb::class.java, "getquick.db"
-    ).fallbackToDestructiveMigration().build()
+    ).addMigrations(MIGRATION_7_8).fallbackToDestructiveMigration().build()
 
     val apiClient: ApiClient = ApiClient(session)
 

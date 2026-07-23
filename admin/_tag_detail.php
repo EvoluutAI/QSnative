@@ -25,11 +25,24 @@ $ledger = db()->prepare("
 $ledger->execute([$tagUid]);
 $ledger = $ledger->fetchAll();
 
-// Line items for any charge that links to a sale — so each open-ticket charge row shows
-// what was bought, matching the app's itemized ledger (same join as api/accounts/ledger.php).
+$prows = db()->prepare("
+    SELECT l.*, u.name AS staff, a.name AS activity_name, rw.name AS reward_name
+    FROM points_ledger l
+    LEFT JOIN users u      ON u.id  = l.user_id
+    LEFT JOIN activities a ON a.id  = l.activity_id
+    LEFT JOIN rewards rw   ON rw.id = l.reward_id
+    WHERE l.tag_uid = ? ORDER BY l.id DESC LIMIT 200");
+$prows->execute([$tagUid]);
+$pointsLedger = $prows->fetchAll();
+
+// Line items for any row that links to a sale — so each open-ticket charge and each
+// coin payment shows what was bought, matching the app's itemized ledger (same join as
+// api/accounts/ledger.php). A sale paid entirely in coins has no money row to carry it.
 $txIds = [];
-foreach ($ledger as $r) {
-    if (!empty($r['transaction_id'])) $txIds[$r['transaction_id']] = true;
+foreach ([$ledger, $pointsLedger] as $rows) {
+    foreach ($rows as $r) {
+        if (!empty($r['transaction_id'])) $txIds[$r['transaction_id']] = true;
+    }
 }
 $itemsByTx = [];
 if ($txIds) {
@@ -43,16 +56,9 @@ if ($txIds) {
     $li->execute($ids);
     foreach ($li->fetchAll() as $row) $itemsByTx[$row['transaction_id']][] = $row;
 }
-
-$prows = db()->prepare("
-    SELECT l.*, u.name AS staff, a.name AS activity_name, rw.name AS reward_name
-    FROM points_ledger l
-    LEFT JOIN users u      ON u.id  = l.user_id
-    LEFT JOIN activities a ON a.id  = l.activity_id
-    LEFT JOIN rewards rw   ON rw.id = l.reward_id
-    WHERE l.tag_uid = ? ORDER BY l.id DESC LIMIT 200");
-$prows->execute([$tagUid]);
-$pointsLedger = $prows->fetchAll();
+$lineSummary = fn(?string $txId) => isset($itemsByTx[$txId])
+    ? implode(' · ', array_map(fn($it) => (int)$it['qty'] . '× ' . $it['name_snapshot'], $itemsByTx[$txId]))
+    : '';
 ?>
 <?php if (empty($hide_tag_toggle)): /* hidden on the customer profile — the Status card's
                                        Active toggle covers it there; shown on the unassigned-tag
@@ -87,18 +93,16 @@ $pointsLedger = $prows->fetchAll();
 // amount + $ balance; points rows show a pts amount + pts balance — the unit disambiguates them.
 $feed = [];
 foreach ($ledger as $r) {
-    $lines = $r['transaction_id'] ? ($itemsByTx[$r['transaction_id']] ?? []) : [];
-    $detail = $lines
-        ? implode(' · ', array_map(fn($it) => (int)$it['qty'] . '× ' . $it['name_snapshot'], $lines))
-        : (string)($r['note'] ?? '');
+    $detail = $lineSummary($r['transaction_id']) ?: (string)($r['note'] ?? '');
     $feed[] = ['ts' => $r['created_at'], 'kind' => 'money', 'type' => $r['type'],
                'delta' => (int)$r['amount_cents'], 'balance' => (int)$r['balance_after_cents'],
                'detail' => $detail, 'staff' => $r['staff']];
 }
 foreach ($pointsLedger as $r) {
+    $detail = $lineSummary($r['transaction_id']) ?: ($r['activity_name'] ?? $r['reward_name'] ?? $r['note'] ?? '');
     $feed[] = ['ts' => $r['created_at'], 'kind' => 'points', 'type' => $r['type'],
                'delta' => (int)$r['points_delta'], 'balance' => (int)$r['points_after'],
-               'detail' => $r['activity_name'] ?? $r['reward_name'] ?? $r['note'] ?? '', 'staff' => $r['staff']];
+               'detail' => $detail, 'staff' => $r['staff']];
 }
 usort($feed, fn($a, $b) => strcmp((string)$b['ts'], (string)$a['ts']));
 ?>
@@ -114,10 +118,12 @@ usort($feed, fn($a, $b) => strcmp((string)$b['ts'], (string)$a['ts']));
         $isMoney = $r['kind'] === 'money';
         $d = (int)$r['delta'];
         $typeClass = in_array($r['type'], ['topup','earn'], true) ? 'tag--good'
-                   : (in_array($r['type'], ['charge','redeem','spend'], true) ? 'tag--blue' : ''); ?>
+                   : (in_array($r['type'], ['charge','redeem','spend'], true) ? 'tag--blue' : '');
+        // 'spend' is the ledger's own word for a coin payment; staff only ever hear "coins".
+        $typeLabel = $r['type'] === 'spend' ? 'coins' : $r['type']; ?>
     <tr>
       <td class="mono" style="font-size:12px"><?= h(date('M j, H:i', strtotime($r['ts']))) ?></td>
-      <td><span class="tag <?= $typeClass ?>"><?= h($r['type']) ?></span></td>
+      <td><span class="tag <?= $typeClass ?>"><?= h($typeLabel) ?></span></td>
       <td class="right price" style="color:<?= $d < 0 ? 'var(--bad,#dc2626)' : 'var(--good,#16a34a)' ?>">
         <?php if ($isMoney): ?>
           <?= ($d >= 0 ? '+' : '−') . fmt_money(abs($d)) ?>

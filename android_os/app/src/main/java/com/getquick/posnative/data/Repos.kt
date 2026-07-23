@@ -4,6 +4,7 @@ import android.content.Context
 import com.getquick.posnative.api.ApiClient
 import com.getquick.posnative.api.EnrollResponse
 import com.getquick.posnative.api.LoginRequest
+import com.getquick.posnative.api.SpendPointsResponse
 import com.getquick.posnative.api.SyncBatch
 import com.getquick.posnative.api.TxDto
 import com.getquick.posnative.api.TxItemDto
@@ -151,6 +152,8 @@ class SaleRepo(
                 total_cents = s.totalCents,
                 cash_received_cents = s.cashReceivedCents,
                 cash_change_cents = s.cashChangeCents,
+                points_spent = s.pointsSpent,
+                points_value_cents = s.pointsValueCents,
                 client_created_at = s.clientCreatedAt,
                 notes = s.notes,
                 items = ls.map { l ->
@@ -265,16 +268,31 @@ class AccountRepo(
         )
     }
 
-    /** Spend points like money toward a sale. Idempotent by [transactionId]. */
-    suspend fun spendPoints(tagUid: String, points: Int, transactionId: String, note: String? = null) = runCatching {
-        client.api().spendPoints(
-            com.getquick.posnative.api.SpendPointsRequest(
-                tag_uid = tagUid,
-                points = points,
-                transaction_id = transactionId,
-                note = note?.ifBlank { null },
+    /**
+     * Put [points] coins toward a sale worth [totalCents]. Idempotent by [transactionId], which
+     * must be the same id the money leg uses. Failures come back as [ApiException] so the caller
+     * can tell "coin payments are switched off" from a transport problem.
+     */
+    suspend fun spendPoints(
+        tagUid: String,
+        points: Int,
+        transactionId: String,
+        totalCents: Int,
+        note: String? = null,
+    ): Result<SpendPointsResponse> = try {
+        Result.success(
+            client.api().spendPoints(
+                com.getquick.posnative.api.SpendPointsRequest(
+                    tag_uid = tagUid,
+                    points = points,
+                    transaction_id = transactionId,
+                    total_cents = totalCents,
+                    note = note?.ifBlank { null },
+                )
             )
         )
+    } catch (t: Throwable) {
+        Result.failure(client.asApiException(t))
     }
 
     /** Existing customers for the "Assign to Customer" picker (optionally filtered by [q]). */

@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 // ============================================================
@@ -75,6 +77,10 @@ data class SaleEntity(
     @ColumnInfo(name = "total_cents")       val totalCents: Int,
     @ColumnInfo(name = "cash_received_cents") val cashReceivedCents: Int? = null,
     @ColumnInfo(name = "cash_change_cents")   val cashChangeCents: Int? = null,
+    /** Coins put toward this sale and what they were worth; null when none were used. Kept on the
+     *  row so a sale queued offline still reports how it was paid once it reaches the server. */
+    @ColumnInfo(name = "points_spent")        val pointsSpent: Int? = null,
+    @ColumnInfo(name = "points_value_cents")  val pointsValueCents: Int? = null,
     @ColumnInfo(name = "client_created_at")   val clientCreatedAt: String,
     @ColumnInfo(name = "notes") val notes: String? = null,
     @ColumnInfo(name = "synced") val synced: Boolean = false,
@@ -193,7 +199,10 @@ interface SaleDao {
           COUNT(*)                                 AS count,
           COALESCE(SUM(total_cents), 0)            AS gross,
           COALESCE(SUM(CASE WHEN payment_type='cash' THEN total_cents ELSE 0 END), 0) AS cash,
-          COALESCE(SUM(CASE WHEN payment_type='rfid' THEN total_cents ELSE 0 END), 0) AS tag
+          COALESCE(SUM(CASE WHEN payment_type='rfid'  THEN total_cents
+                            WHEN payment_type='split' THEN total_cents - COALESCE(points_value_cents, 0)
+                            ELSE 0 END), 0) AS tag,
+          COALESCE(SUM(COALESCE(points_value_cents, 0)), 0) AS coins
         FROM sales
         WHERE client_created_at >= :sinceIso AND status IN ('paid','partial_refund')
     """)
@@ -204,7 +213,8 @@ data class SalesTotals(
     val count: Int = 0,
     val gross: Int = 0,
     val cash: Int = 0,
-    val tag: Int = 0,   // RFID stored-value tag sales
+    val tag: Int = 0,     // RFID stored-value tag sales — the money leg of a split too
+    val coins: Int = 0,   // value of the coins spent, so cash + tag + coins reconcile to gross
 )
 
 // ============================================================
@@ -220,7 +230,8 @@ data class SalesTotals(
         SaleEntity::class,
         SaleLineEntity::class,
     ],
-    version = 7,   // v7: retired the local parked-ticket store (tickets/ticket_lines dropped);
+    version = 8,   // v8: SaleEntity.pointsSpent / pointsValueCents (what a sale was paid in coins)
+                   // v7: retired the local parked-ticket store (tickets/ticket_lines dropped);
                    //     Open Tickets are now the server-side tab (GET /accounts/open_tickets).
                    // v6: SaleEntity.tabOwedAfterCents (tab owed after an RFID sale)
                    // v5: device-neutral tag rename
@@ -229,4 +240,15 @@ data class SalesTotals(
 abstract class AppDb : RoomDatabase() {
     abstract fun catalogDao(): CatalogDao
     abstract fun saleDao(): SaleDao
+}
+
+/**
+ * v8 adds the two coin columns. A real migration rather than the destructive fallback: the
+ * unsynced sale queue lives only on the device, so dropping it would lose sales outright.
+ */
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE sales ADD COLUMN points_spent INTEGER")
+        db.execSQL("ALTER TABLE sales ADD COLUMN points_value_cents INTEGER")
+    }
 }

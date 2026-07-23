@@ -102,7 +102,9 @@ $pointsOut = array_map(function ($p) {
         'type'         => $p['type'],                                    // earn | redeem | spend | adjustment
         'points_delta' => (int)$p['points_delta'],                      // signed: + earned, − redeemed
         'points_after' => (int)$p['points_after'],
-        'label'        => $p['activity_name'] ?? $p['reward_name'] ?? $p['note'] ?? null,
+        // A 'spend' row joins to neither catalog, so it labels itself from its note.
+        'label'        => $p['activity_name'] ?? $p['reward_name'] ?? $p['note']
+                          ?? ($p['type'] === 'spend' ? 'Paid with coins' : null),
         'staff'        => $p['staff'],
         'created_at'   => gmdate('c', strtotime($p['created_at'])),
     ];

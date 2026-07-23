@@ -44,14 +44,20 @@ if ($type === 'transactions') {
         $status === 'paid' ? " AND (tl.balance_after_cents IS NULL OR tl.balance_after_cents >= 0)"
       : ($status === 'owed' ? " AND tl.balance_after_cents < 0" : "");
 
+    // The coin leg joins in on the same sale row — a sale paid entirely in coins has no money
+    // charge, so its tag (and customer) can only be reached through the points ledger. With no
+    // money charge there is no negative balance either, so such a sale reads as Paid.
     $rows = db()->prepare("
-        SELECT t.client_created_at, u.name AS cashier, c.name AS customer_name, tl.tag_uid,
+        SELECT t.client_created_at, u.name AS cashier, c.name AS customer_name,
+               COALESCE(tl.tag_uid, pl.tag_uid) AS tag_uid,
+               COALESCE(t.points_spent, -pl.points_delta) AS points_spent,
                t.payment_type, t.total_cents, tl.balance_after_cents AS bal_after, t.id
         FROM transactions t
-        LEFT JOIN users u         ON u.id = t.user_id
-        LEFT JOIN tag_ledger tl   ON tl.transaction_id = t.id AND tl.type = 'charge'
-        LEFT JOIN tag_accounts ta ON ta.tag_uid = tl.tag_uid
-        LEFT JOIN customers c     ON c.id = ta.customer_id
+        LEFT JOIN users u          ON u.id = t.user_id
+        LEFT JOIN tag_ledger tl    ON tl.transaction_id = t.id AND tl.type = 'charge'
+        LEFT JOIN points_ledger pl ON pl.transaction_id = t.id AND pl.type = 'spend'
+        LEFT JOIN tag_accounts ta  ON ta.tag_uid = COALESCE(tl.tag_uid, pl.tag_uid)
+        LEFT JOIN customers c      ON c.id = ta.customer_id
         WHERE t.client_created_at >= ?" . $statusCond . "
         ORDER BY t.client_created_at DESC
         LIMIT 10000");
@@ -59,10 +65,11 @@ if ($type === 'transactions') {
 
     csv_download("transactions_{$period}_{$status}_{$stamp}.csv");
     $out = fopen('php://output', 'w');
-    fputcsv($out, ['Date (UTC)', 'Cashier', 'Customer', 'Tag UID', 'Method', 'Status', 'Total', 'Owed', 'Reference']);
+    fputcsv($out, ['Date (UTC)', 'Cashier', 'Customer', 'Tag UID', 'Method', 'Status', 'Total', 'Owed', 'Reference', 'Coins']);
     foreach ($rows->fetchAll() as $r) {
-        $bal  = $r['bal_after'];
-        $owed = ($bal !== null && (int)$bal < 0) ? -(int)$bal : 0;
+        $bal   = $r['bal_after'];
+        $owed  = ($bal !== null && (int)$bal < 0) ? -(int)$bal : 0;
+        $coins = (int)$r['points_spent'];
         fputcsv($out, [
             gmdate('Y-m-d H:i:s', strtotime($r['client_created_at'])),
             $r['cashier'] ?? '',
@@ -73,6 +80,7 @@ if ($type === 'transactions') {
             $money($r['total_cents']),
             $owed > 0 ? $money($owed) : '',
             $r['id'],
+            $coins > 0 ? $coins : '',
         ]);
     }
     fclose($out);
@@ -87,7 +95,11 @@ $tot = db()->prepare("
            COALESCE(SUM(tip_cents),0)      AS tip_cents,
            COALESCE(SUM(discount_cents),0) AS discount_cents,
            COALESCE(SUM(CASE WHEN payment_type='cash' THEN total_cents ELSE 0 END),0) AS cash_cents,
-           COALESCE(SUM(CASE WHEN payment_type='rfid' THEN total_cents ELSE 0 END),0) AS tag_cents
+           -- Split by what actually paid: a part-coin sale ('split') put only the balance of
+           -- its total on the tag, so cash + tag + coins still adds up to gross.
+           COALESCE(SUM(CASE WHEN payment_type IN ('rfid','split')
+                             THEN total_cents - COALESCE(points_value_cents,0) ELSE 0 END),0) AS tag_cents,
+           COALESCE(SUM(COALESCE(points_value_cents,0)),0) AS points_value_cents
     FROM transactions WHERE client_created_at >= ?");
 $tot->execute([$start]);
 $t = $tot->fetch();
@@ -115,6 +127,7 @@ fputcsv($out, ['Transactions', (int)$t['tx_count']]);
 fputcsv($out, ['Gross',    $money($t['gross_cents'])]);
 fputcsv($out, ['Cash',     $money($t['cash_cents'])]);
 fputcsv($out, ['Tag (RFID)', $money($t['tag_cents'])]);
+fputcsv($out, ['Coins (value)', $money($t['points_value_cents'])]);
 fputcsv($out, ['Tax',      $money($t['tax_cents'])]);
 fputcsv($out, ['Tips',     $money($t['tip_cents'])]);
 fputcsv($out, ['Discounts', $money($t['discount_cents'])]);

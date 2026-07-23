@@ -79,6 +79,14 @@ import com.getquick.posnative.ui.theme.Warn
 import com.getquick.posnative.util.formatMoney
 import com.getquick.posnative.util.formatMoneyWithCode
 
+/** One row in the unified "Transactions" list — a money ledger entry or a points entry.
+ *  Both carry [createdAt] so the two streams can be merged into one time-ordered list. */
+private sealed interface TxItem {
+    val createdAt: String?
+    data class Money(val entry: LedgerEntryDto) : TxItem { override val createdAt get() = entry.created_at }
+    data class Points(val entry: PointsEntryDto) : TxItem { override val createdAt get() = entry.created_at }
+}
+
 @Composable
 fun TopUpScreen(
     onBack: () -> Unit,
@@ -97,11 +105,17 @@ fun TopUpScreen(
     val role by ctx.sl.session.userRoleFlow.collectAsState(initial = null)
     val canVoid = role == "manager" || role == "admin"
     var voidTarget by remember { mutableStateOf<LedgerEntryDto?>(null) }
-    // Points history is collapsed by default (shrinkable) so it never dominates the screen; the
-    // key resets it to collapsed whenever a different tag is tapped.
-    var pointsExpanded by remember(ui.tagUid) { mutableStateOf(false) }
-    // Activity (money) list — the primary view, so expanded by default, but shrinkable too.
-    var activityExpanded by remember(ui.tagUid) { mutableStateOf(true) }
+    // Unified "Transactions" list — money + points history merged, newest first. Expanded by
+    // default, shrinkable, and reset to expanded whenever a different tag is tapped.
+    var txExpanded by remember(ui.tagUid) { mutableStateOf(true) }
+    val transactions = remember(ui.entries, ui.pointsEntries, ui.showingAll) {
+        val merged = (ui.entries.map { TxItem.Money(it) } + ui.pointsEntries.map { TxItem.Points(it) })
+            .sortedByDescending { it.createdAt ?: "" }
+        // The initial load fetches only ~10 money entries but up to 200 points, so a raw merge would
+        // be lopsided. The 10 most-recent of the merged set are still the true 10 most-recent overall
+        // (money is the top-10 of its stream, points the top-200), so a preview take(10) is exact.
+        if (ui.showingAll) merged else merged.take(10)
+    }
     val denominations by ctx.sl.session.denominationsFlow
         .collectAsState(initial = com.getquick.posnative.data.SessionStore.DEFAULT_DENOMS)
 
@@ -194,7 +208,7 @@ fun TopUpScreen(
                     }
                     item { TopUpControls(ui, vm, currency, denominations, offline) }
 
-                    // ---- Spend / activity statement (collapsible / shrinkable) ----
+                    // ---- Transactions (money + points history merged, newest first) ----
                     item {
                         Spacer(Modifier.height(26.dp))
                         Row(
@@ -202,36 +216,49 @@ fun TopUpScreen(
                             modifier = Modifier.fillMaxWidth()
                                 .heightIn(min = 48.dp)          // ≥48dp touch target
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { activityExpanded = !activityExpanded }
+                                .clickable { txExpanded = !txExpanded }
                                 .padding(vertical = 6.dp),
                         ) {
-                            Text("Activity", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                            Text("Transactions", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f))
-                            if (ui.totalEntries > 0) {
-                                Text("${ui.totalEntries} entr${if (ui.totalEntries == 1) "y" else "ies"}",
+                            val total = ui.totalEntries + ui.totalPointsEntries
+                            if (total > 0) {
+                                Text("$total entr${if (total == 1) "y" else "ies"}",
                                     color = Mute, fontSize = 12.sp, modifier = Modifier.padding(end = 10.dp))
                             }
-                            Text(if (activityExpanded) "Hide ▲" else "Show ▼",
+                            Text(if (txExpanded) "Hide ▲" else "Show ▼",
                                 color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                         Spacer(Modifier.height(6.dp))
                     }
-                    if (activityExpanded) {
+                    if (txExpanded) {
                         when {
                             ui.looking -> item {
                                 Text("Loading…", color = Mute, fontSize = 13.sp,
                                     modifier = Modifier.padding(vertical = 12.dp))
                             }
-                            ui.entries.isEmpty() -> item {
-                                Text("No activity on this tag yet.", color = Mute, fontSize = 13.sp,
+                            transactions.isEmpty() -> item {
+                                Text("No transactions on this tag yet.", color = Mute, fontSize = 13.sp,
                                     modifier = Modifier.padding(vertical = 12.dp))
                             }
-                            else -> items(ui.entries) { e ->
-                                LedgerRow(e, currency, canVoid = canVoid, onVoid = { voidTarget = e })
+                            // Money and points ids are from different tables, so prefix the key.
+                            else -> items(
+                                transactions,
+                                key = { tx -> when (tx) {
+                                    is TxItem.Money  -> "m${tx.entry.id}"
+                                    is TxItem.Points -> "p${tx.entry.id}"
+                                } },
+                            ) { tx ->
+                                when (tx) {
+                                    is TxItem.Money  -> LedgerRow(tx.entry, currency, canVoid = canVoid,
+                                        onVoid = { voidTarget = tx.entry })
+                                    is TxItem.Points -> PointsRow(tx.entry)
+                                }
                             }
                         }
-                        // "See more" — reveal the full history beyond the last 10.
-                        if (ui.hasMoreActivity || ui.loadingMore) {
+                        // "See more" — pull the full history (all money entries + points, then re-merge).
+                        val total = ui.totalEntries + ui.totalPointsEntries
+                        if ((!ui.showingAll && total > transactions.size) || ui.loadingMore) {
                             item {
                                 Box(
                                     Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp)
@@ -241,53 +268,17 @@ fun TopUpScreen(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        if (ui.loadingMore) "Loading…"
-                                        else "See all ${ui.totalEntries} transactions",
+                                        if (ui.loadingMore) "Loading…" else "See all $total transactions",
                                         color = Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp,
                                     )
                                 }
                             }
-                        }
-                    }
-
-                    // ---- Points history (collapsible / shrinkable) — earns + redemptions ----
-                    if (ui.totalPointsEntries > 0 || ui.pointsEntries.isNotEmpty()) {
-                        item {
-                            Spacer(Modifier.height(22.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                                    .heightIn(min = 48.dp)      // ≥48dp touch target
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { pointsExpanded = !pointsExpanded }
-                                    .padding(vertical = 6.dp),
-                            ) {
-                                Text("Points history", color = Ink, fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                if (ui.totalPointsEntries > 0) {
-                                    Text("${ui.totalPointsEntries} entr${if (ui.totalPointsEntries == 1) "y" else "ies"}",
-                                        color = Mute, fontSize = 12.sp, modifier = Modifier.padding(end = 10.dp))
-                                }
-                                Text(if (pointsExpanded) "Hide ▲" else "Show ▼",
-                                    color = Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(Modifier.height(6.dp))
-                        }
-                        if (pointsExpanded) {
-                            if (ui.pointsEntries.isEmpty()) {
-                                item {
-                                    Text("No points activity yet.", color = Mute, fontSize = 13.sp,
-                                        modifier = Modifier.padding(vertical = 12.dp))
-                                }
-                            } else {
-                                items(ui.pointsEntries) { p -> PointsRow(p) }
-                                if (ui.totalPointsEntries > ui.pointsEntries.size) {
-                                    item {
-                                        Text("Showing the latest ${ui.pointsEntries.size}.",
-                                            color = Mute, fontSize = 12.sp,
-                                            modifier = Modifier.padding(vertical = 10.dp))
-                                    }
-                                }
+                        } else if (ui.showingAll && ui.totalPointsEntries > ui.pointsEntries.size) {
+                            // Points history is server-capped (200); note when older ones are omitted.
+                            item {
+                                Text("Showing the most recent points activity.",
+                                    color = Mute, fontSize = 12.sp,
+                                    modifier = Modifier.padding(vertical = 10.dp))
                             }
                         }
                     }

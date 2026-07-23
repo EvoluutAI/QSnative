@@ -91,7 +91,7 @@ class EnrollVm(
     }
 
     private fun messageFor(t: Throwable): String = when {
-        t !is ApiException -> "Couldn't reach the server. Check the connection and try again."
+        t !is ApiException -> "No connection. Please reconnect and try again."
         t.error == "already_enrolled"  -> "That tag already belongs to a customer."
         t.error == "photo_rejected"    -> "The photo was rejected: ${t.detail ?: "unsupported image"}"
         t.error == "photo_required"    -> "A photo is required."

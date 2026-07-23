@@ -19,6 +19,7 @@ if ($method === 'GET') {
         SELECT id, device_id, user_id, status, payment_type,
                subtotal_cents, discount_cents, tax_cents, tip_cents, total_cents,
                cash_received_cents, cash_change_cents,
+               points_spent, points_value_cents,
                receipt_email, receipt_phone, notes,
                client_created_at, synced_at
         FROM transactions $where
@@ -40,15 +41,21 @@ if (count($txs) > 200) json_err('batch_too_large', 413);
 $accepted = [];
 $rejected = [];
 
+// payment_type is an enum, and MySQL outside strict mode stores an unknown member as ''
+// rather than failing — a typo would sync as a sale with no tender at all.
+$PAYMENT_TYPES = ['cash', 'split', 'other', 'rfid', 'points'];
+
 $pdo = db();
 foreach ($txs as $tx) {
     try {
         $id      = (string)($tx['id'] ?? '');
         $devId   = (string)($tx['device_id'] ?? $me['device_id']);
+        $payType = (string)($tx['payment_type'] ?? 'cash');
         $items   = $tx['items'] ?? [];
 
         if (!uuid_ok($id))      throw new RuntimeException('invalid_id');
         if (!uuid_ok($devId))   throw new RuntimeException('invalid_device_id');
+        if (!in_array($payType, $PAYMENT_TYPES, true)) throw new RuntimeException('invalid_payment_type');
         if (!is_array($items) || !$items) throw new RuntimeException('no_items');
 
         $clientCreated = $tx['client_created_at'] ?? null;
@@ -62,9 +69,10 @@ foreach ($txs as $tx) {
                 id, device_id, user_id, customer_id, status, payment_type,
                 subtotal_cents, discount_cents, tax_cents, tip_cents, total_cents,
                 cash_received_cents, cash_change_cents,
+                points_spent, points_value_cents,
                 receipt_email, receipt_phone, notes,
                 client_created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE id = id  -- no-op; row already exists
         ");
         $stmt->execute([
@@ -73,7 +81,7 @@ foreach ($txs as $tx) {
             (int)($tx['user_id']            ?? $me['user_id']),
             isset($tx['customer_id']) ? (int)$tx['customer_id'] : null,
             (string)($tx['status']          ?? 'paid'),
-            (string)($tx['payment_type']    ?? 'cash'),
+            $payType,
             (int)   ($tx['subtotal_cents']  ?? 0),
             (int)   ($tx['discount_cents']  ?? 0),
             (int)   ($tx['tax_cents']       ?? 0),
@@ -81,6 +89,8 @@ foreach ($txs as $tx) {
             (int)   ($tx['total_cents']     ?? 0),
             isset($tx['cash_received_cents']) ? (int)$tx['cash_received_cents'] : null,
             isset($tx['cash_change_cents'])   ? (int)$tx['cash_change_cents']   : null,
+            isset($tx['points_spent'])        ? (int)$tx['points_spent']        : null,
+            isset($tx['points_value_cents'])  ? (int)$tx['points_value_cents']  : null,
             $tx['receipt_email']         ?? null,
             $tx['receipt_phone']         ?? null,
             $tx['notes']                 ?? null,

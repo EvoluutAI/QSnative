@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS tag_ledger (
   KEY ix_ledger_account (account_id),
   KEY ix_ledger_tag_uid (tag_uid),
   KEY ix_ledger_type    (type),
+  KEY ix_ledger_tx      (transaction_id),
   CONSTRAINT fk_ledger_account FOREIGN KEY (account_id) REFERENCES tag_accounts(id) ON DELETE CASCADE,
   CONSTRAINT fk_ledger_user    FOREIGN KEY (user_id)    REFERENCES users(id)              ON DELETE SET NULL,
   CONSTRAINT fk_ledger_device  FOREIGN KEY (device_id)  REFERENCES devices(id)            ON DELETE SET NULL

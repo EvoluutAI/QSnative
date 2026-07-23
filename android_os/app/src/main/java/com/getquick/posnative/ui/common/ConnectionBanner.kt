@@ -26,12 +26,12 @@ import com.getquick.posnative.ui.theme.Warn
 
 /**
  * App-wide connectivity strip. Renders only when the POS backend is unreachable, so staff know to
- * reconnect BEFORE they try a server-only action (charging a tag, adding credit or points). It
- * lives once at the app shell (above the NavHost) so it shows on every screen, and collapses to
- * zero height when online. Tap = retry the connection now.
+ * reconnect BEFORE they try a server-only action (charging a tag, adding credit or points, paying
+ * with coins). It lives once at the app shell (above the NavHost) so it shows on every screen, and
+ * collapses to zero height when online. Tap = retry the connection now.
  *
  * Copy is deliberately plain — no "server"/"sync"/"backend" jargon; it uses the same words as the
- * buttons it guards ("add credit", "points"), matching the app's existing "⚠ + tinted wash" idiom.
+ * buttons it guards ("add credit", "points", "coins"), matching the app's "⚠ + tinted wash" idiom.
  */
 @Composable
 fun ConnectionBanner() {
@@ -52,7 +52,8 @@ fun ConnectionBanner() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "⚠  No connection. Please reconnect — you can't charge tags, add credit or points right now.",
+                "⚠  No connection. Please reconnect — you can't charge tags, add credit or points, " +
+                    "or pay with coins right now.",
                 color = Warn, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
             )
         }

@@ -57,21 +57,27 @@ if ($act !== 'redeem') {
     $sc->execute([$tx_start]);
     $sales_count = (int)$sc->fetchColumn();
 
+    // The coin leg joins in on the same sale row — a sale paid entirely in coins has no money
+    // charge, so its tag (and customer) can only be reached through the points ledger.
     $ss = db()->prepare("
         SELECT t.id, t.total_cents, t.payment_type, t.client_created_at AS ts,
-               tl.balance_after_cents AS bal_after, tl.tag_uid,
+               tl.balance_after_cents AS bal_after,
+               COALESCE(tl.tag_uid, pl.tag_uid) AS tag_uid,
+               COALESCE(t.points_spent, -pl.points_delta) AS points_spent,
                c.id AS customer_id, c.name AS customer_name
         FROM transactions t
-        LEFT JOIN tag_ledger tl   ON tl.transaction_id = t.id AND tl.type = 'charge'
-        LEFT JOIN tag_accounts ta ON ta.tag_uid = tl.tag_uid
-        LEFT JOIN customers c     ON c.id = ta.customer_id
+        LEFT JOIN tag_ledger tl    ON tl.transaction_id = t.id AND tl.type = 'charge'
+        LEFT JOIN points_ledger pl ON pl.transaction_id = t.id AND pl.type = 'spend'
+        LEFT JOIN tag_accounts ta  ON ta.tag_uid = COALESCE(tl.tag_uid, pl.tag_uid)
+        LEFT JOIN customers c      ON c.id = ta.customer_id
         WHERE t.client_created_at >= ?
         ORDER BY t.client_created_at DESC
         LIMIT " . (int)$act_limit);
     $ss->execute([$tx_start]);
     foreach ($ss->fetchAll() as $r) {
-        $bal  = $r['bal_after'];
-        $owed = ($bal !== null && (int)$bal < 0) ? -(int)$bal : 0;
+        $bal   = $r['bal_after'];
+        $owed  = ($bal !== null && (int)$bal < 0) ? -(int)$bal : 0;
+        $coins = (int)$r['points_spent'];
         $activity[] = [
             'ts'          => $r['ts'],
             'kind'        => 'sale',
@@ -79,8 +85,11 @@ if ($act !== 'redeem') {
             'customer'    => $r['customer_name'],
             'customer_id' => $r['customer_id'] ? (int)$r['customer_id'] : null,
             'tag_uid'     => $r['tag_uid'],
-            'detail'      => $r['payment_type'] === 'rfid' ? 'Tag' : ucfirst((string)$r['payment_type']),
+            'detail'      => $coins > 0
+                    ? ($r['payment_type'] === 'points' ? 'Coins' : 'Coins + Tag')
+                    : ($r['payment_type'] === 'rfid' ? 'Tag' : ucfirst((string)$r['payment_type'])),
             'money_cents' => (int)$r['total_cents'],
+            'coins'       => $coins,
             'points'      => null,
         ];
     }
@@ -112,6 +121,7 @@ if ($act !== 'sales') {
             'tag_uid'     => $r['tag_uid'],
             'detail'      => $r['reward_name'] ?? '—',
             'money_cents' => null,
+            'coins'       => 0,
             'points'      => (int)$r['points_delta'],
         ];
     }
@@ -267,6 +277,9 @@ layout_head('Dashboard');
               <?php else: ?>
                 <span class="tag tag--good">Paid</span>
               <?php endif; ?>
+              <?php if ($a['coins'] > 0): ?>
+                <span class="tag tag--blue">Coins</span>
+              <?php endif; ?>
             </td>
             <td><?= h($a['customer'] ?? '—') ?></td>
             <td class="code"><?= h($a['tag_uid'] ?? '—') ?></td>
@@ -276,6 +289,11 @@ layout_head('Dashboard');
                 <span style="color:var(--primary)"><?= (int)$a['points'] ?> pts</span>
               <?php else: ?>
                 <span style="color:<?= $a['owed'] > 0 ? 'var(--bad)' : 'var(--ink)' ?>"><?= fmt_money((int)$a['money_cents']) ?></span>
+                <?php if ($a['coins'] > 0): ?>
+                  <div style="font-size:11.5px;color:var(--mute);font-weight:500">
+                    <?= $a['coins'] ?> coin<?= $a['coins'] === 1 ? '' : 's' ?>
+                  </div>
+                <?php endif; ?>
               <?php endif; ?>
             </td>
           </tr>

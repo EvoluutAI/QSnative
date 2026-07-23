@@ -1,6 +1,6 @@
 <?php
 require __DIR__ . '/_admin_bootstrap.php';
-require_admin();
+$me = require_admin();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     require_csrf();
@@ -32,10 +32,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ->execute([TAB_LIMIT_KEY, (string)(int)round((float)$capRaw * 100)]);
     }
 
+    // Coin payments: two switches plus the coin rate, saved together.
+    // Each switch posts a hidden '0' ahead of the checkbox — an unchecked box posts nothing at
+    // all, so without it a switch could be turned on here but never off again. The part-coin
+    // switch omits its hidden input while it is disabled, leaving the stored value alone.
+    if (isset($_POST[POINTS_TENDER_KEY])) {
+        $coinRaw = trim(str_replace([',', '$'], '', (string)($_POST['coin_value'] ?? '')));
+        $coinCents = (int)round((float)$coinRaw * 100);
+        if ($coinRaw === '' || !is_numeric($coinRaw) || $coinCents < 1) {
+            flash('One coin must be worth at least $0.01.');
+            header('Location: settings.php'); exit;
+        }
+        $before = [
+            POINTS_TENDER_KEY   => points_tender_enabled(),
+            POINTS_PARTIAL_KEY  => points_partial_enabled(),
+            CENTS_PER_POINT_KEY => cents_per_point(),
+        ];
+        $after = [
+            POINTS_TENDER_KEY   => in_array(strtolower((string)$_POST[POINTS_TENDER_KEY]), FLAG_TRUE, true),
+            POINTS_PARTIAL_KEY  => array_key_exists(POINTS_PARTIAL_KEY, $_POST)
+                ? in_array(strtolower((string)$_POST[POINTS_PARTIAL_KEY]), FLAG_TRUE, true)
+                : $before[POINTS_PARTIAL_KEY],
+            CENTS_PER_POINT_KEY => $coinCents,
+        ];
+        $coin = db()->prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)");
+        $coin->execute([POINTS_TENDER_KEY,   $after[POINTS_TENDER_KEY]  ? '1' : '0']);
+        $coin->execute([POINTS_PARTIAL_KEY,  $after[POINTS_PARTIAL_KEY] ? '1' : '0']);
+        $coin->execute([CENTS_PER_POINT_KEY, (string)$after[CENTS_PER_POINT_KEY]]);
+
+        // Same shape as api/_bootstrap.php's audit(), which the admin doesn't include. These
+        // switches decide whether customer value can move, so a change needs a name against it.
+        if ($after !== $before) {
+            db()->prepare("
+                INSERT INTO audit_log (user_id, device_id, action, entity_type, entity_id, details_json)
+                VALUES (?, NULL, 'settings_update', 'settings', ?, ?)")
+                ->execute([(int)$me['id'], POINTS_TENDER_KEY,
+                           json_encode(['before' => $before, 'after' => $after], JSON_UNESCAPED_UNICODE)]);
+        }
+    }
+
     $upd = db()->prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)");
     foreach ($_POST as $k => $v) {
-        if ($k === 'csrf' || $k === 'topup_denoms' || $k === 'outstanding_cap') continue;
+        if ($k === 'csrf' || $k === 'topup_denoms' || $k === 'outstanding_cap' || $k === 'coin_value') continue;
         if ($k === TOPUP_DENOMS_KEY || $k === TAB_LIMIT_KEY) continue;   // owned by the dedicated editors above
+        if ($k === POINTS_TENDER_KEY || $k === POINTS_PARTIAL_KEY || $k === CENTS_PER_POINT_KEY) continue;
         if (!preg_match('/^[a-z0-9_]+$/', $k)) continue;
         $upd->execute([$k, (string)$v]);
     }
@@ -43,14 +83,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Location: settings.php'); exit;
 }
 
-// The denomination key is rendered by its own editor, not the generic list.
+// Keys with their own editor below are kept out of the generic list, so nothing is
+// editable in two places.
+$owned = [TOPUP_DENOMS_KEY, TAB_LIMIT_KEY, POINTS_TENDER_KEY, POINTS_PARTIAL_KEY, CENTS_PER_POINT_KEY];
 $rows = array_filter(
     db()->query("SELECT k, v FROM settings ORDER BY k")->fetchAll(),
-    fn($r) => $r['k'] !== TOPUP_DENOMS_KEY && $r['k'] !== TAB_LIMIT_KEY
+    fn($r) => !in_array($r['k'], $owned, true)
 );
 $denomDollars = implode(', ', array_map(fn($c) => rtrim(rtrim(number_format($c / 100, 2), '0'), '.'), topup_denominations()));
 // Always show money with two decimals (no trailing-zero stripping, no thousands comma).
 $tabLimitDollars = number_format(tab_limit_cents() / 100, 2, '.', '');
+$coinDollars     = number_format(cents_per_point() / 100, 2, '.', '');
+$coinsOn         = points_tender_enabled();
+$partialOn       = points_partial_enabled();
 
 $labels = [
   'business_name'  => 'Business Name',
@@ -58,7 +103,6 @@ $labels = [
   'receipt_header' => 'Receipt Header',
   'receipt_footer' => 'Receipt Footer',
   'manager_pin_required_above_discount_cents' => 'Manager PIN Required Above (¢)',
-  'cents_per_point' => 'Point value (¢ per point)',
 ];
 
 layout_head('Settings');
@@ -118,6 +162,55 @@ layout_head('Settings');
       </div>
       <p class="muted" style="font-size:12px;margin:8px 0 0">
         A customer's open ticket (the running balance they owe) can grow up to this amount; beyond it, charges are declined until it's settled. Set to <strong>0</strong> to disable open tickets entirely.
+      </p>
+    </div>
+  </div>
+
+  <div class="section" style="margin-top:20px">
+    <div class="section__head">
+      <h2 class="section__title">Coin payments</h2>
+      <span class="section__no">Let customers pay with the coins they have earned</span>
+    </div>
+    <div class="section__body">
+      <div>
+        <input type="hidden" name="<?= POINTS_TENDER_KEY ?>" value="0">
+        <label class="switch">
+          <input type="checkbox" name="<?= POINTS_TENDER_KEY ?>" value="1" class="switch__input" <?= $coinsOn ? 'checked' : '' ?>>
+          <span class="switch__track"></span>
+          <span class="switch__label">
+            Enable coin payments
+            <small>Staff can put a sale on a customer's coins instead of their money</small>
+          </span>
+        </label>
+      </div>
+
+      <div<?= $coinsOn ? '' : ' style="opacity:0.5"' ?>>
+        <?php if ($coinsOn): /* while the master switch is off this control posts nothing at all,
+                                so the stored choice survives untouched until coins are on again. */ ?>
+          <input type="hidden" name="<?= POINTS_PARTIAL_KEY ?>" value="0">
+        <?php endif; ?>
+        <label class="switch">
+          <input type="checkbox" name="<?= POINTS_PARTIAL_KEY ?>" value="1" class="switch__input"
+                 <?= $partialOn ? 'checked' : '' ?> <?= $coinsOn ? '' : 'disabled' ?>>
+          <span class="switch__track"></span>
+          <span class="switch__label">
+            Allow part-coin, part-money
+            <small>Put some of the sale on coins and the rest on the tag's balance. Off means the coins have to cover the whole sale.</small>
+          </span>
+        </label>
+        <?php if (!$coinsOn): ?>
+          <p class="muted" style="font-size:12px;margin:0">Turn on coin payments to choose this.</p>
+        <?php endif; ?>
+      </div>
+
+      <label class="lbl" for="coin_value" style="margin:14px 0 6px">What one coin is worth</label>
+      <div style="display:flex;align-items:center;gap:8px;max-width:420px">
+        <span style="font-size:20px;font-weight:700;color:var(--ink)"><?= h(currency_symbol()) ?></span>
+        <input type="text" id="coin_value" name="coin_value" value="<?= h($coinDollars) ?>"
+               placeholder="0.01" inputmode="decimal" style="flex:1">
+      </div>
+      <p class="muted" style="font-size:12px;margin:8px 0 0">
+        At least <strong>$0.01</strong>. Every sale keeps the rate it was rung up at, so changing this never re-prices past sales.
       </p>
     </div>
   </div>

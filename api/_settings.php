@@ -15,10 +15,25 @@ const TOPUP_DENOM_MAX_N    = 8;
 const TAB_LIMIT_KEY     = 'tab_limit_cents';
 const TAB_LIMIT_DEFAULT = 20000;          // $200
 
-// What one loyalty point is worth when spent like money at checkout, in integer cents.
+// What one loyalty point ("coin") is worth when spent at checkout, in integer cents.
 // Keeps the integer-cents invariant: money value = points * cents_per_point.
 const CENTS_PER_POINT_KEY     = 'cents_per_point';
 const CENTS_PER_POINT_DEFAULT = 1;
+
+// Coin payments: may a sale be charged to the customer's points instead of their money?
+// Both default to FALSE — unlike the settings above, a missing row must never open the
+// gate. These are the only server-side thing stopping a device from debiting points.
+const POINTS_TENDER_KEY      = 'points_tender_enabled';
+const POINTS_TENDER_DEFAULT  = false;
+
+// May staff split one sale between coins and the tag's money balance?
+// Off = all-or-nothing: the coins have to cover the whole sale.
+const POINTS_PARTIAL_KEY     = 'points_partial_enabled';
+const POINTS_PARTIAL_DEFAULT = false;
+
+// The strings a truthy flag may be stored as. Session.kt parses the same set — keep
+// them identical, or the app shows the button for a server that refuses the call.
+const FLAG_TRUE = ['1', 'true', 'on', 'yes'];
 
 /** Read one setting, cached for the request. */
 function setting(string $k, ?string $default = null): ?string {
@@ -40,6 +55,22 @@ function tab_limit_cents(): int {
 function cents_per_point(): int {
     $v = setting(CENTS_PER_POINT_KEY);
     return $v === null ? CENTS_PER_POINT_DEFAULT : max(1, (int)$v);
+}
+
+/** Read a boolean setting. Anything unrecognised — including a missing row — is false. */
+function setting_flag(string $k, bool $default = false): bool {
+    $v = setting($k);
+    return $v === null ? $default : in_array(strtolower(trim($v)), FLAG_TRUE, true);
+}
+
+/** May a sale be paid with the customer's points? */
+function points_tender_enabled(): bool {
+    return setting_flag(POINTS_TENDER_KEY, POINTS_TENDER_DEFAULT);
+}
+
+/** May a coin payment cover only part of a sale, with the rest charged to the tag? */
+function points_partial_enabled(): bool {
+    return setting_flag(POINTS_PARTIAL_KEY, POINTS_PARTIAL_DEFAULT);
 }
 
 /**

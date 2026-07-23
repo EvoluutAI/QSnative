@@ -153,7 +153,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   user_id             INT UNSIGNED    NOT NULL,
   customer_id         INT UNSIGNED    NULL,
   status              ENUM('paid','voided','refunded','partial_refund') NOT NULL DEFAULT 'paid',
-  payment_type        ENUM('cash','split','other','rfid') NOT NULL,
+  payment_type        ENUM('cash','split','other','rfid','points') NOT NULL,
   subtotal_cents      INT UNSIGNED    NOT NULL,
   discount_cents      INT UNSIGNED    NOT NULL DEFAULT 0,
   tax_cents           INT UNSIGNED    NOT NULL DEFAULT 0,
@@ -161,6 +161,8 @@ CREATE TABLE IF NOT EXISTS transactions (
   total_cents         INT UNSIGNED    NOT NULL,
   cash_received_cents INT UNSIGNED    NULL,
   cash_change_cents   INT UNSIGNED    NULL,
+  points_spent        INT UNSIGNED    NULL,             -- coins spent on this sale
+  points_value_cents  INT UNSIGNED    NULL,             -- what they were worth at the time
   receipt_email       VARCHAR(160)    NULL,
   receipt_phone       VARCHAR(40)     NULL,
   notes               VARCHAR(255)    NULL,

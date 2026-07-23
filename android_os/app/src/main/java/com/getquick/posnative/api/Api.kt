@@ -129,6 +129,8 @@ data class TxDto(
     val total_cents: Int,
     val cash_received_cents: Int? = null,
     val cash_change_cents: Int? = null,
+    val points_spent: Int? = null,        // coins the customer put toward this sale
+    val points_value_cents: Int? = null,  // what those coins were worth at the time
     val client_created_at: String,
     val notes: String? = null,
     val items: List<TxItemDto>,
@@ -364,6 +366,7 @@ data class SpendPointsRequest(
     val tag_uid: String,
     val points: Int,
     val transaction_id: String,
+    val total_cents: Int,             // full sale total — lets the server police the split rules
     val note: String? = null,
 )
 
@@ -375,7 +378,11 @@ data class SpendPointsResponse(
     val points_spent: Int = 0,
     val points_balance: Int = 0,
     val value_cents: Int = 0,         // cash value applied to the sale
-    val error: String? = null,        // "tag_not_found" | "insufficient_points"
+    val cents_per_point: Int? = null, // rate the server used (omitted on a decline)
+    val points_required: Int? = null, // points needed to cover the sale, on a decline that says so
+    val transaction_id: String? = null,
+    val error: String? = null,        // "tag_not_found" | "tag_inactive" | "insufficient_points"
+                                      // | "partial_not_allowed" | "points_exceed_total"
 )
 
 @JsonClass(generateAdapter = true)

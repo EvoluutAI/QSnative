@@ -18,7 +18,11 @@ $tot = db()->prepare("
       COALESCE(SUM(tip_cents),0)            AS tip_cents,
       COALESCE(SUM(discount_cents),0)       AS discount_cents,
       COALESCE(SUM(CASE WHEN payment_type='cash' THEN total_cents ELSE 0 END),0) AS cash_cents,
-      COALESCE(SUM(CASE WHEN payment_type='rfid' THEN total_cents ELSE 0 END),0) AS tag_cents
+      -- Split by what actually paid, not by the sale's label: a part-coin sale ('split') put
+      -- only the balance of its total on the tag. Keeps cash + tag + coins = gross.
+      COALESCE(SUM(CASE WHEN payment_type IN ('rfid','split')
+                        THEN total_cents - COALESCE(points_value_cents,0) ELSE 0 END),0) AS tag_cents,
+      COALESCE(SUM(COALESCE(points_value_cents,0)),0) AS points_cents
     FROM transactions
     WHERE status IN ('paid','partial_refund') AND client_created_at BETWEEN ? AND ?
 ");

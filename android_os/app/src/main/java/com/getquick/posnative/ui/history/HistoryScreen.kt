@@ -87,7 +87,7 @@ fun HistoryScreen(onBack: () -> Unit) {
             IconButton(onClick = vm::retrySync) {
                 Icon(
                     Icons.Outlined.Sync,
-                    contentDescription = "Re-sync pending",
+                    contentDescription = "Send saved sales now",
                     tint = if (ui.syncing) Primary else Mute,
                 )
             }
@@ -290,7 +290,7 @@ private fun SaleCard(
                                 contentDescription = null, tint = Bad,
                                 modifier = Modifier.size(12.dp))
                             Spacer(Modifier.width(2.dp))
-                            Text("Unsynced", color = Bad,
+                            Text("Not sent yet", color = Bad,
                                 fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         }
                     }
